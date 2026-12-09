@@ -68,9 +68,17 @@ Vedi `ARCHITETTURA.md` per l'architettura, le decisioni e l'elenco **onesto dei 
 
 ## Usare lo scanner
 
-1. *Altro → Catalogo*: scarica il catalogo (o importalo da file).
-2. *Scansiona → Avvia fotocamera*: si apre a schermo intero. Appoggia una carta nella guida e tienila ferma.
-3. Per la carta successiva mettila **sopra** la precedente, senza toglierla.
-4. Se vedi la stessa carta più volte, scegli **+1 +2 +3 +4**.
-5. Se non legge: tocca la **torcia** (o lascia attiva quella automatica), avvicina la carta, evita i riflessi e tocca **Rileggi**.
-6. Menu **Opzioni** in basso: precisione, torcia automatica, posizione di destinazione, inserimento manuale e **«Mostra cosa legge lo scanner»**, utile per capire gli errori (mostra le fasce lette e il testo riconosciuto).
+1. *Altro → Dati → Catalogo*: scarica il catalogo (o importalo da file). **Senza catalogo nessuna carta può essere riconosciuta.**
+2. *Scansiona → Avvia fotocamera*: si apre a schermo intero. Inquadra la carta: viene trovata da sola (ne vedi il contorno), non serve allinearla. Tienila ferma, la lettura parte.
+3. Per la carta successiva falla scivolare **sopra** la precedente, senza toglierla.
+4. Se vede la stessa carta di nuovo, scegli **+1 +2 +3 +4**.
+5. Se non riesce, prova da solo con la torcia e con una foto ad alta qualità; se serve ti chiede di scattare una foto con l'app Fotocamera.
+6. Menu **Opzioni** in basso: precisione, torcia automatica, posizione di destinazione, inserimento manuale e **«Mostra cosa legge lo scanner»** (zone lette e testo riconosciuto: utile per capire gli errori).
+
+## Importare foto, PDF e CSV
+
+Nella scheda *Scansiona*, sezione **Importa foto, PDF o CSV**:
+
+- **Foto** (scattata o dalla galleria): se la carta è riconosciuta con certezza viene aggiunta.
+- **PDF**: con scritte → si cercano i codici set (es. `3x LOB-EN001 Nome`); solo immagini → si leggono con l'OCR come elenco o come foto di una carta.
+- **CSV / TSV / TXT**: colonne riconosciute anche in inglese (`quantita, carta, codice_set, set, rarita, lingua, edizione, condizione, posizione, note`; basta `codice_set`). Ogni riga è controllata sul catalogo e vedi un **rapporto** prima di aggiungere qualsiasi cosa; le righe dubbie si mandano in «Da verificare» o si scaricano da correggere.

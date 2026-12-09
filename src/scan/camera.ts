@@ -70,6 +70,8 @@ export interface TorchControl {
 export interface CameraSession {
   stream: MediaStream;
   torch: TorchControl;
+  /** Foto ferma alla massima risoluzione del sensore (molto più nitida del video), se il browser la offre. */
+  still(): Promise<ImageBitmap | null>;
   stop(): void;
 }
 
@@ -108,7 +110,8 @@ function makeTorch(track: MediaStreamTrack | undefined): TorchControl {
 export async function startCamera(video: HTMLVideoElement): Promise<CameraSession> {
   const unsupported = checkCameraSupport({ isSecureContext: window.isSecureContext, mediaDevices: navigator.mediaDevices });
   if (unsupported) throw unsupported;
-  const base = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  // Risoluzione alta: il codice set è un testo minuscolo e il video a 1080p lo rende troppo piccolo.
+  const base = { width: { ideal: 3840 }, height: { ideal: 2160 } };
   let stream: MediaStream;
   try {
     try {
@@ -143,6 +146,16 @@ export async function startCamera(video: HTMLVideoElement): Promise<CameraSessio
   return {
     stream,
     torch: makeTorch(track),
+    async still() {
+      try {
+        const IC = (globalThis as { ImageCapture?: new (t: MediaStreamTrack) => { takePhoto(): Promise<Blob> } }).ImageCapture;
+        if (!IC || !track) return null;
+        const blob = await new IC(track).takePhoto();
+        return await createImageBitmap(blob);
+      } catch {
+        return null;
+      }
+    },
     stop() {
       stream.getTracks().forEach((t) => t.stop());
       video.srcObject = null;

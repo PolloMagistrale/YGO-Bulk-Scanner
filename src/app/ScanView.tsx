@@ -7,17 +7,19 @@ import { meanLuma } from '../scan/imageprep';
 import { createOcrEngine, type OcrEngine } from '../scan/ocr';
 import { commitReading, handleReading, identifyReading, printKeyOf, type Outcome, type Reading } from '../scan/pipeline';
 import { attemptsFor, loadScanPrefs, saveScanPrefs, type ScanMode, type ScanPrefs } from '../scan/prefs';
-import { CODE_REGION, NAME_REGION, readCard, type CardRead, type GuideRect, type ReadDebug } from '../scan/reader';
+import { findCard, type CardQuad } from '../scan/cardfind';
+import { loadImageFile, readPhoto, readScore } from '../scan/photoRead';
+import { CARD_ASPECT, CODE_REGION, NAME_REGION, downscaleTo, guideRect, readCard, type CardRead, type GuideRect, type ReadDebug } from '../scan/reader';
 import { ScanTracker, type TrackerState } from '../scan/stability';
 import type { NewItemInput } from '../storage/repo';
 import { ConfirmForm } from './ConfirmForm';
 import { Icon } from './Icon';
 import { errorText, useApp } from './context';
+import { ImportPanel } from './ImportPanel';
 import { Field, LocationSelect, Sheet } from './ui';
 
-const CARD_ASPECT = 59 / 86; // larghezza / altezza di una carta Yu-Gi-Oh!
-const TRACK_W = 48;
-const TRACK_H = 68;
+const TRACK_W = 64;
+const FIND_W = 192;
 const TICK_MS = 90;
 const LOW_LIGHT_LUMA = 45;
 const LOW_LIGHT_TICKS = 10;
@@ -31,7 +33,9 @@ interface LogLine {
 /** Cosa c'è da decidere prima di andare avanti. Le decisioni si mettono in coda: nessuna carta si perde. */
 type Decision =
   | { id: number; kind: 'dup'; input: NewItemInput; label: string; key: string; seen: number; thumb?: string }
-  | { id: number; kind: 'rarity'; identified: Identified; edition: Edition | null; reading: Reading };
+  | { id: number; kind: 'rarity'; identified: Identified; edition: Edition | null; reading: Reading }
+  /** Non riesco a leggere questa carta dal video: chiede una foto fatta con la fotocamera del telefono. */
+  | { id: number; kind: 'photo'; reading: Reading; ident: Extract<Identification, { status: 'needs_review' }> };
 
 interface LastCard {
   label: string;
@@ -42,27 +46,30 @@ interface LastCard {
 }
 
 /** Stessa area che viene ritagliata per l'OCR, espressa in percentuale del riquadro video. */
+/** Contorno della carta trovata (può essere inclinato): percentuali del riquadro video. */
+function quadStyle(q: CardQuad | null, v: { w: number; h: number } | null): Record<string, string> | undefined {
+  if (!q || !v) return undefined;
+  const k = v.w / v.h; // la larghezza vale 1, l'altezza 1/k
+  return {
+    left: `${q.cx * 100}%`,
+    top: `${q.cy * k * 100}%`,
+    width: `${q.w * 100}%`,
+    height: `${q.h * k * 100}%`,
+    transform: `translate(-50%, -50%) rotate(${q.angle}rad)`,
+  };
+}
+
 function guideStyle(v: { w: number; h: number } | null): { left: string; top: string; width: string; height: string } | undefined {
   if (!v) return undefined;
   const g = guideRect(v.w, v.h);
   return { left: `${(g.x / v.w) * 100}%`, top: `${(g.y / v.h) * 100}%`, width: `${(g.w / v.w) * 100}%`, height: `${(g.h / v.h) * 100}%` };
 }
 
-/** Rettangolo guida, in pixel del video, centrato e con proporzioni di carta. */
-function guideRect(vw: number, vh: number): GuideRect {
-  let h = vh * 0.92;
-  let w = h * CARD_ASPECT;
-  if (w > vw * 0.92) {
-    w = vw * 0.92;
-    h = w / CARD_ASPECT;
-  }
-  return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
-}
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 const STATE_TEXT: Record<TrackerState, string> = {
-  empty: 'Appoggia una carta nella guida',
+  empty: 'Inquadra una carta: la trovo da solo',
   settling: 'Tieni ferma la carta…',
   await_removal: 'Letta. Rimuovi la carta',
   held: 'Letta. Puoi metterne un\'altra sopra',
@@ -75,11 +82,6 @@ const MODE_LABELS: Record<ScanMode, string> = {
 };
 
 /** Una stima di quanto è buona una lettura, per scegliere la migliore tra più tentativi. */
-function readScore(read: CardRead, ident: Identification): number {
-  if (ident.status === 'identified') return 100 + (ident.nameMatch ?? 0) * 10 + read.reading.setCodeConfidence;
-  return read.reading.setCodeConfidence * 10 + (read.reading.setCodeText ? 1 : 0);
-}
-
 // ---------------------------------------------------------------------------
 
 function ManualForm({ onDone }: { onDone?: () => void }) {
@@ -223,7 +225,7 @@ export function ScanView({ active }: { active: boolean }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<CameraSession | null>(null);
   const torchRef = useRef<TorchControl | null>(null);
-  const trackerRef = useRef(new ScanTracker({ mode: 'stack', stableFrames: 6, emptyFrames: 8, captureOnSlide: true }));
+  const trackerRef = useRef(new ScanTracker({ mode: 'stack', stableFrames: 6, emptyFrames: 8, captureOnSlide: true, presenceThreshold: 7, changeThreshold: 8, sameThreshold: 5 }));
   const ocrRef = useRef<OcrEngine | null>(null);
   const busyRef = useRef(false);
   const queuedRef = useRef(false);
@@ -260,6 +262,7 @@ export function ScanView({ active }: { active: boolean }) {
   const [manualOpen, setManualOpen] = useState(false);
   const [hint, setHintState] = useState<string | null>(null);
   const [sessionPending, setSessionPending] = useState(0);
+  const [liveQuad, setLiveQuad] = useState<CardQuad | null>(null);
   const [debug, setDebug] = useState<{ read: ReadDebug; verdict: string } | null>(null);
 
   runtime.current = { data, scanLocationId, prefs };
@@ -383,6 +386,7 @@ export function ScanView({ active }: { active: boolean }) {
       const plan = attemptsFor(p.mode);
       let torchRetried = false;
       let tries = 0;
+      let stillTried = false;
       for (;;) {
         let best: { read: CardRead; ident: Identification } | null = null;
         let agreed = false;
@@ -430,6 +434,33 @@ export function ScanView({ active }: { active: boolean }) {
           setHint('Non sono sicuro: riprovo la lettura…', 2500);
           await sleep(500);
           continue;
+        }
+        // Ultimo tentativo automatico: foto ferma alla massima risoluzione (molto più nitida del video).
+        if (ident.status === 'needs_review' && !reread && !stillTried && sessionRef.current) {
+          stillTried = true;
+          setHint('Provo con una foto ad alta qualità…', 4000);
+          const bmp = await sessionRef.current.still();
+          if (bmp) {
+            try {
+              const pr = await readPhoto(bmp, engine, catalog, { keepCrops: p.showReading });
+              setDebug({ read: pr.read.debug, verdict: pr.ident.status === 'identified' ? `Identificata (foto HD): ${pr.ident.card.names.en}` : pr.ident.detail });
+              if (readScore(pr.read, pr.ident) > readScore(best.read, ident)) {
+                best = { read: pr.read, ident: pr.ident };
+                ident = pr.ident;
+              }
+            } finally {
+              bmp.close?.();
+            }
+          }
+        }
+        // Ancora nulla: niente scritture a caso in «Da verificare». Si chiede una foto fatta con la fotocamera del telefono.
+        if (ident.status === 'needs_review' && !reread && sessionRef.current && !decisionsRef.current.some((x) => x.kind === 'photo')) {
+          setDecisions((list) => {
+            decisionId.current += 1;
+            return [...list, { id: decisionId.current, kind: 'photo', reading: best!.read.reading, ident: ident as Extract<Identification, { status: 'needs_review' }> }];
+          });
+          vibrate([30, 50, 30]);
+          return;
         }
         const outcome = await commitReading(best.read.reading, ident, deps);
         if (outcome.kind === 'pending') {
@@ -491,6 +522,60 @@ export function ScanView({ active }: { active: boolean }) {
     [addLog, last, repo, run],
   );
 
+  const reviveCamera = useCallback(async (): Promise<void> => {
+    // Dopo aver usato l'app Fotocamera del telefono, il browser può aver fermato il video: lo si riavvia senza perdere i conteggi.
+    const video = videoRef.current;
+    const track = sessionRef.current?.stream.getVideoTracks()[0];
+    if (!video || !sessionRef.current || track?.readyState !== 'live') {
+      if (!video || !sessionRef.current) return;
+      try {
+        sessionRef.current.stop();
+        const session = await startCamera(video);
+        sessionRef.current = session;
+        torchRef.current = session.torch;
+        setTorchInfo({ supported: session.torch.supported, on: false });
+        trackerRef.current.reset();
+      } catch (error) {
+        setCamError(error as CameraFailure);
+      }
+    }
+  }, []);
+
+  const answerPhoto = useCallback(
+    async (decision: Extract<Decision, { kind: 'photo' }>, file: File | null) => {
+      setDecisions((list) => list.filter((x) => x.id !== decision.id));
+      const { data: d, scanLocationId: loc } = runtime.current;
+      const deps = { repo, catalog, defaultCondition: d.settings.defaultCondition, locationId: loc, lastKey: lastKeyRef.current };
+      try {
+        let reading = decision.reading;
+        let ident: Identification = decision.ident;
+        const engine = ocrRef.current;
+        if (file && engine) {
+          setReading(true);
+          setHint('Leggo la foto…', 8000);
+          const bmp = await loadImageFile(file);
+          try {
+            const pr = await readPhoto(bmp, engine, catalog, { thorough: true, keepCrops: runtime.current.prefs.showReading });
+            setDebug({ read: pr.read.debug, verdict: pr.ident.status === 'identified' ? `Identificata (foto): ${pr.ident.card.names.en}` : pr.ident.detail });
+            if (readScore(pr.read, pr.ident) >= readScore({ reading } as CardRead, ident)) {
+              reading = pr.read.reading;
+              ident = pr.ident;
+            }
+          } finally {
+            bmp.close?.();
+          }
+          await reviveCamera();
+        }
+        await applyOutcome(await commitReading(reading, ident, deps), reading);
+      } catch (error) {
+        toast(`Lettura non riuscita: ${errorText(error)}`, undefined, 'error');
+      } finally {
+        setReading(false);
+      }
+    },
+    [applyOutcome, catalog, repo, reviveCamera, setHint, toast],
+  );
+
   const answerRarity = useCallback(
     async (decision: Extract<Decision, { kind: 'rarity' }>, rarity: string | null) => {
       setDecisions((list) => list.filter((x) => x.id !== decision.id));
@@ -522,17 +607,33 @@ export function ScanView({ active }: { active: boolean }) {
   useEffect(() => {
     if (!running) return;
     const canvas = (trackCanvas.current ??= document.createElement('canvas'));
-    canvas.width = TRACK_W;
-    canvas.height = TRACK_H;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let tick = 0;
     const timer = window.setInterval(() => {
       const video = videoRef.current;
-      if (!video || !ctx || video.videoWidth === 0 || video.readyState < 2) return;
-      const g = guideRect(video.videoWidth, video.videoHeight);
-      ctx.drawImage(video, g.x, g.y, g.w, g.h, 0, 0, TRACK_W, TRACK_H);
+      if (!video || video.videoWidth === 0 || video.readyState < 2) return;
+      // Tutta l'inquadratura, non un riquadro fisso: la carta può stare dove vuole.
+      const TRACK_H = Math.max(16, Math.round((TRACK_W * video.videoHeight) / video.videoWidth));
+      if (canvas.width !== TRACK_W || canvas.height !== TRACK_H) {
+        canvas.width = TRACK_W;
+        canvas.height = TRACK_H;
+      }
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(video, 0, 0, TRACK_W, TRACK_H);
       const rgba = ctx.getImageData(0, 0, TRACK_W, TRACK_H).data;
       const gray = new Uint8Array(TRACK_W * TRACK_H);
       for (let i = 0; i < gray.length; i++) gray[i] = (rgba[i * 4]! * 77 + rgba[i * 4 + 1]! * 150 + rgba[i * 4 + 2]! * 29) >> 8;
+      // contorno della carta trovata, mostrato a schermo (ogni ~270 ms)
+      tick++;
+      if (tick % 3 === 0) {
+        const small = downscaleTo(video, FIND_W);
+        const fctx = small.getContext('2d', { willReadFrequently: true });
+        if (fctx) {
+          const q = findCard(fctx.getImageData(0, 0, small.width, small.height));
+          const good = q && q.score >= 0.6 ? q : null;
+          setLiveQuad((prev) => (prev && good && Math.abs(prev.cx - good.cx) < 0.006 && Math.abs(prev.cy - good.cy) < 0.006 && Math.abs(prev.w - good.w) < 0.006 && Math.abs(prev.angle - good.angle) < 0.01 ? prev : good));
+        }
+      }
       const out = trackerRef.current.push({ width: TRACK_W, height: TRACK_H, data: gray });
       setTrackerState(out.state);
       setProgress(out.progress);
@@ -600,6 +701,7 @@ export function ScanView({ active }: { active: boolean }) {
     torchRef.current = null;
     queuedRef.current = false;
     setRunning(false);
+    setLiveQuad(null);
     setDrawer(false);
     setTorchInfo(null);
     setTrackerState('empty');
@@ -611,6 +713,9 @@ export function ScanView({ active }: { active: boolean }) {
     if (list.length > 0) {
       const { data: d, scanLocationId: loc } = runtime.current;
       for (const x of list) {
+        if (x.kind === 'photo') {
+          void commitReading(x.reading, x.ident, { repo, catalog, defaultCondition: d.settings.defaultCondition, locationId: loc }).then(() => refresh());
+        }
         if (x.kind === 'rarity') {
           void commitReading(x.reading, { status: 'needs_review', reason: 'confidenza_bassa', detail: 'Rarità non scelta.', candidates: [{ cardId: x.identified.card.id, name: x.identified.card.names.en }] }, { repo, catalog, defaultCondition: d.settings.defaultCondition, locationId: loc }).then(() => refresh());
         }
@@ -658,16 +763,29 @@ export function ScanView({ active }: { active: boolean }) {
       setCamError(error as CameraFailure);
       return;
     }
-    if (!ocrRef.current && ocrState !== 'loading') {
-      setOcrState('loading');
-      try {
-        ocrRef.current = await createOcrEngine(`${import.meta.env.BASE_URL}ocr/`);
-        setOcrState('ready');
-      } catch (error) {
-        setOcrState({ unavailable: errorText(error) });
-      }
-    }
+    await ensureOcr();
   };
+
+  /** L'OCR si carica una volta sola, alla prima necessità (scanner o importazione). */
+  const ocrLoading = useRef<Promise<OcrEngine | null> | null>(null);
+  const ensureOcr = useCallback((): Promise<OcrEngine | null> => {
+    if (ocrRef.current) return Promise.resolve(ocrRef.current);
+    if (!ocrLoading.current) {
+      setOcrState('loading');
+      ocrLoading.current = createOcrEngine(`${import.meta.env.BASE_URL}ocr/`)
+        .then((engine) => {
+          ocrRef.current = engine;
+          setOcrState('ready');
+          return engine;
+        })
+        .catch((error) => {
+          setOcrState({ unavailable: errorText(error) });
+          ocrLoading.current = null;
+          return null;
+        });
+    }
+    return ocrLoading.current;
+  }, []);
 
   const head = decisions[0];
   const fitStyle = fit ? { width: `${fit.w}px`, height: `${fit.h}px` } : undefined;
@@ -689,7 +807,7 @@ export function ScanView({ active }: { active: boolean }) {
             <span className="hero-line" />
           </div>
           <h2>Pronto per il duello?</h2>
-          <p>Avvia la fotocamera e appoggia una carta nella guida. Tienila ferma: la lettura parte da sola. Per la successiva mettila sopra, senza togliere la prima.</p>
+          <p>Avvia la fotocamera e inquadra una carta: la trova da sola, ovunque sia. Tienila ferma e la lettura parte. Per la successiva falla scivolare sopra, senza togliere la prima.</p>
         </div>
       )}
 
@@ -706,6 +824,7 @@ export function ScanView({ active }: { active: boolean }) {
           <div className="row">
             <button type="button" className="primary big" onClick={() => void start()} disabled={!catalogReady}><Icon name="scan" /> Avvia fotocamera</button>
           </div>
+          <ImportPanel getEngine={ensureOcr} />
           <details className="manual">
             <summary>Opzioni dello scanner</summary>
             <ScanOptions prefs={prefs} onPrefs={setPrefs} torch={null} onTorch={() => undefined} />
@@ -750,7 +869,7 @@ export function ScanView({ active }: { active: boolean }) {
               muted
               onLoadedMetadata={(e) => setVsize({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
             />
-            <div className="guide" data-state={trackerState} style={guideStyle(vsize)}>
+            <div className="guide" data-state={trackerState} data-found={liveQuad ? 'yes' : 'no'} style={quadStyle(liveQuad, vsize) ?? guideStyle(vsize)}>
               <i className="c tl" /><i className="c tr" /><i className="c bl" /><i className="c br" />
               <span className="scanline" />
               {prefs.showReading && (
@@ -795,6 +914,26 @@ export function ScanView({ active }: { active: boolean }) {
               <div className="quick">
                 {[1, 2, 3, 4].map((n) => <button key={n} type="button" className="primary" onClick={() => void answerDup(head, n)}>+{n}</button>)}
                 <button type="button" onClick={() => void answerDup(head, 0)}>No</button>
+              </div>
+              {decisions.length > 1 && <small className="muted">Altre {decisions.length - 1} in attesa</small>}
+            </div>
+          )}
+          {head?.kind === 'photo' && (
+            <div className="decision" role="group" aria-label="Foto della carta">
+              <div className="decision-card">
+                {head.reading.thumbnail && <img className="last-thumb" src={head.reading.thumbnail} alt="" />}
+                <p><strong>Non riesco a leggere questa carta.</strong><br />Scatta una foto da vicino, con la carta ben dritta e senza riflessi.</p>
+              </div>
+              <div className="quick">
+                <label className="button primary">
+                  Scatta una foto
+                  <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ''; void answerPhoto(head, f); }} />
+                </label>
+                <label className="button">
+                  Scegli dalla galleria
+                  <input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ''; void answerPhoto(head, f); }} />
+                </label>
+                <button type="button" onClick={() => void answerPhoto(head, null)}>Salta</button>
               </div>
               {decisions.length > 1 && <small className="muted">Altre {decisions.length - 1} in attesa</small>}
             </div>

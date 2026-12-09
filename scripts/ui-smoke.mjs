@@ -2,7 +2,7 @@
 // Uso: node scripts/ui-smoke.mjs
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +58,7 @@ const html = `<!doctype html><html lang="it"><meta charset="utf-8"><meta name="v
 const server = createServer((req, res) => {
   const url = req.url?.split('?')[0] ?? '/';
   if (url === '/') { res.setHeader('content-type', 'text/html'); return res.end(html); }
+  if (url.startsWith('/vendor/')) { try { const b = readFileSync(join(root, 'public', url)); res.setHeader('content-type', 'text/javascript'); return res.end(b); } catch { res.statusCode = 404; return res.end('no'); } }
   const body = files.get(url);
   if (!body) { res.statusCode = 404; return res.end('no'); }
   res.setHeader('content-type', url.endsWith('.css') ? 'text/css' : 'text/javascript');
@@ -120,7 +121,7 @@ try {
   // ---- catalogo da file
   await tab('Altro');
   await page.getByRole('button', { name: 'Dati' }).click();
-  await page.locator('input[type=file]').first().setInputFiles(catalogPath);
+  await page.locator('input[type=file][accept*="json"]').first().setInputFiles(catalogPath);
   await page.getByText('6 carte', { exact: false }).first().waitFor({ timeout: 5000 });
   check('catalogo importato da file', (await page.locator('main').innerText()).includes('6 carte'));
 
@@ -353,6 +354,60 @@ try {
   await wide.waitForTimeout(700);
   check('1024px: menu fisso, plancia a cassetto', (await vis('.side-left')) && !(await vis('.side-right')) && (await vis('.bar-panel')));
   await wide.close();
+
+
+  // ---- importazione: CSV, testo, PDF (scritte e immagine), foto
+  await page.evaluate(() => { window.__noOcr = false; window.__fakeOcr = { code: 'VIS-EN001', name: 'Test Phantom' }; });
+  await tab('Scansiona');
+  const files = page.getByTestId('import-files');
+  const csvPath = join(dir, 'collezione.csv');
+  writeFileSync(csvPath, 'quantita;carta;codice_set;rarita\n2;Test Mage;TST-EN002;\n1;Test Dragon;TST-EN001;\n1;Test Dragon;TST-EN001;Ultra Rare\n1;Test Mage;ZZZ-EN9;\n');
+  const invBefore = await page.evaluate(() => document.body.innerText.length);
+  await files.setInputFiles(csvPath);
+  const job = page.locator('.import-job', { hasText: 'collezione.csv' });
+  await job.locator('.import-lines', { hasText: '4 righe lette: 2 verificate, 2 da controllare' }).waitFor({ timeout: 15000 });
+  check('CSV: rapporto con 2 righe verificate e 2 da controllare, nulla aggiunto ancora', true);
+  check('CSV: la rarità mancante è segnalata, non indovinata', (await job.innerText()).includes('manca la rarità'));
+  await snap('import-csv.png');
+  await job.getByRole('button', { name: /Aggiungi le 2 verificate/ }).click();
+  await job.locator('.import-done', { hasText: 'Aggiunte 2 righe (3 carte)' }).waitFor({ timeout: 15000 });
+  check('CSV: aggiunta delle righe verificate (3 carte)', true);
+  await job.getByRole('button', { name: /dubbie in «Da verificare»/ }).click();
+  await job.locator('.import-done', { hasText: '2 righe in «Da verificare»' }).waitFor({ timeout: 15000 });
+  check('CSV: le dubbie vanno in «Da verificare»', true);
+
+  const txtPath = join(dir, 'elenco.txt');
+  writeFileSync(txtPath, 'Il mio elenco\n3x VIS-EN004 Test Rogue Rare\n1 VIS-EN002 Test Knight of the Long Name Inc.\n');
+  await files.setInputFiles(txtPath);
+  await page.locator('.import-job', { hasText: 'elenco.txt' }).locator('.import-lines', { hasText: '2 righe lette: 2 verificate' }).waitFor({ timeout: 15000 });
+  check('testo: elenco «3x CODICE Nome» letto e verificato', true);
+
+  const { PDFDocument, StandardFonts } = load('pdf-lib');
+  const mk = async (draw) => { const d = await PDFDocument.create(); const f = await d.embedFont(StandardFonts.Helvetica); const pg = d.addPage([595, 842]); await draw(d, pg, f); return Buffer.from(await d.save()); };
+  const pdfText = join(dir, 'lista.pdf');
+  writeFileSync(pdfText, await mk(async (d, pg, f) => { pg.drawText('Elenco', { x: 50, y: 780, size: 16, font: f }); pg.drawText('3x', { x: 50, y: 740, size: 12, font: f }); pg.drawText('TST-EN002', { x: 90, y: 740, size: 12, font: f }); pg.drawText('Test Mage', { x: 190, y: 740, size: 12, font: f }); }));
+  await files.setInputFiles(pdfText);
+  const pj = page.locator('.import-job', { hasText: 'lista.pdf' });
+  await pj.locator('.import-lines', { hasText: '1 righe lette: 1 verificate' }).waitFor({ timeout: 20000 });
+  check('PDF con scritte: pagina riconosciuta come testo e carta verificata', (await pj.innerText()).includes('scritte'));
+  const pdfImg = join(dir, 'scansione.pdf');
+  const jpg = readFileSync('/home/claude/lab/cards/p_0_ideale.jpg');
+  writeFileSync(pdfImg, await mk(async (d, pg) => { const im = await d.embedJpg(jpg); pg.drawImage(im, { x: 0, y: 300, width: 595, height: 335 }); }));
+  await files.setInputFiles(pdfImg);
+  const ij = page.locator('.import-job', { hasText: 'scansione.pdf' });
+  await ij.locator('.import-lines', { hasText: 'immagine' }).first().waitFor({ timeout: 30000 });
+  check('PDF con sola immagine: riconosciuto come immagine e letto con l\'OCR', (await ij.innerText()).includes('immagine'));
+
+  const photoPath = join(dir, 'foto.jpg');
+  writeFileSync(photoPath, jpg);
+  await page.evaluate(() => { window.__fakeOcr = { code: 'VIS-EN003', name: 'Test Sage' }; });
+  await files.setInputFiles(photoPath);
+  await page.locator('.import-job', { hasText: 'foto.jpg' }).locator('.import-lines', { hasText: 'aggiunta Test Sage' }).waitFor({ timeout: 30000 });
+  check('foto: carta riconosciuta e aggiunta al database', true);
+  await files.setInputFiles(join(dir, 'cardinfo.json').replace('cardinfo.json', 'bad.json'));
+  await page.locator('.import-job', { hasText: 'bad.json' }).waitFor({ timeout: 5000 });
+  check('file non supportato: messaggio chiaro, nessun crash', (await page.locator('.import-job', { hasText: 'bad.json' }).innerText()).includes('Formato non supportato'));
+  void invBefore;
 
   console.log('SCREENSHOT:' + [...camShots, ...shots].join(','));
   check('nessun errore JavaScript in console', errors.length === 0, errors.slice(0, 3).join(' | '));

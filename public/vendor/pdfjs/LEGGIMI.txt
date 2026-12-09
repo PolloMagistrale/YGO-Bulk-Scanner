@@ -1,0 +1,1 @@
+pdf.js (Mozilla), Apache License 2.0, versione 6.2.108. File copiati senza modifiche da pdfjs-dist; servono solo all'importazione dei PDF (caricati solo quando si apre un PDF).

@@ -65,7 +65,7 @@ export function parseSetCode(raw: string): ParsedSetCode | null {
 /** Scambi visivi tipici dell'OCR, in entrambe le direzioni. */
 const CONFUSIONS: Readonly<Record<string, readonly string[]>> = {
   '0': ['O'],
-  O: ['0'],
+  O: ['0', 'D'],
   Q: ['0'],
   '1': ['I', 'L'],
   I: ['1'],
@@ -77,7 +77,16 @@ const CONFUSIONS: Readonly<Record<string, readonly string[]>> = {
   '2': ['Z'],
   Z: ['2'],
   '6': ['G'],
-  G: ['6'],
+  G: ['6', 'C'],
+  Y: ['V'],
+  V: ['Y', 'U'],
+  U: ['V'],
+  D: ['O'],
+  N: ['M'],
+  M: ['N'],
+  C: ['G'],
+  E: ['F'],
+  F: ['E'],
 };
 
 const TO_DIGIT: Readonly<Record<string, string>> = {

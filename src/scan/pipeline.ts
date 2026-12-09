@@ -13,6 +13,8 @@ export interface Reading {
   /** Miniatura come data URL (solo da fotocamera). */
   thumbnail?: string;
   rawText?: string;
+  /** Altri codici letti nelle varie prove (con quante volte sono comparsi): si verificano sul catalogo. */
+  codeAlternatives?: Array<{ text: string; confidence: number; count: number }>;
 }
 
 export type Outcome =
@@ -41,11 +43,27 @@ export function printKeyOf(input: Pick<NewItemInput, 'setCode' | 'rarity' | 'lan
   return `${input.setCode}|${input.rarity}|${input.language}`;
 }
 
-export function identifyReading(reading: Reading, catalog: CatalogLookup): Promise<Identification> {
-  return identify(
-    { setCodeText: reading.setCodeText, setCodeConfidence: reading.setCodeConfidence, nameText: reading.nameText, source: reading.source },
-    catalog,
-  );
+export async function identifyReading(reading: Reading, catalog: CatalogLookup): Promise<Identification> {
+  const run = (setCodeText: string, setCodeConfidence: number): Promise<Identification> =>
+    identify({ setCodeText, setCodeConfidence, nameText: reading.nameText, source: reading.source }, catalog);
+  const first = await run(reading.setCodeText, reading.setCodeConfidence);
+  if (first.status === 'identified' && !first.corrected) return first;
+  // La lettura principale non quadra con il catalogo: si provano gli altri codici visti nelle varie prove.
+  // Ognuno passa dalle stesse regole di identify() (nome a conferma, correzioni solo con conferma).
+  const pool: Array<Extract<Identification, { status: 'identified' }>> = first.status === 'identified' ? [first] : [];
+  for (const alt of (reading.codeAlternatives ?? []).filter((a) => a.text !== reading.setCodeText).slice(0, 8)) {
+    const r = await run(alt.text, alt.confidence);
+    if (r.status === 'identified') pool.push(r);
+  }
+  const distinct = new Map(pool.map((p) => [p.printKey + '|' + p.card.id, p]));
+  if (distinct.size === 0) return first;
+  if (distinct.size === 1) return [...distinct.values()][0] as Extract<Identification, { status: 'identified' }>;
+  return {
+    status: 'needs_review',
+    reason: 'codice_ambiguo',
+    detail: 'Le letture del codice portano a carte diverse.',
+    candidates: [...distinct.values()].slice(0, 5).map((p) => ({ cardId: p.card.id, name: p.card.names.en })),
+  };
 }
 
 /**

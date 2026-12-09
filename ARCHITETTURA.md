@@ -33,7 +33,7 @@ scripts/       test UI end-to-end, copia asset OCR
 
 | Cosa | Come | Esito |
 |---|---|---|
-| Logica (codici set, identificazione, tracker, estrazione, export, backup, catalogo) | 62 test Node + `tsc` strict sui file `.ts` | passati |
+| Logica (codici set, identificazione, tracker, estrazione, export, backup, catalogo) | 81 test Node + `tsc` strict sui file `.ts` | passati |
 | Archivio e Undo | 19 test su IndexedDB reale in Chrome | passati |
 | Interfaccia e flusso completo | 31 controlli end-to-end in Chrome con fotocamera finta (compresi cambio e persistenza del tema) | passati |
 
@@ -45,7 +45,7 @@ Temi tramite variabili CSS (`html[data-theme]`), scelta salvata in `localStorage
 
 ## NON verificato (da controllare sul tuo PC e sul telefono)
 
-1. **OCR reale**: tesseract.js non era installabile qui (rete per i pacchetti disattivata), quindi `src/scan/ocr.ts` e `scripts/copy-ocr-assets.mjs` sono scritti sull'API documentata ma **mai eseguiti**. Precisione su carte vere, riflessi delle bustine trasparenti, carte foil e tempi sul Galaxy S26 Ultra sono sconosciuti. Se manca, l'app lo dichiara e manda tutto in «Da verificare».
+1. **OCR reale su carte vere**: mai provato. Provato solo Tesseract nativo su carte finte (vedi «Banco di prova»). tesseract.js non era installabile qui (rete per i pacchetti disattivata), quindi `src/scan/ocr.ts` e `scripts/copy-ocr-assets.mjs` sono scritti sull'API documentata ma **mai eseguiti**. Precisione su carte vere, riflessi delle bustine trasparenti, carte foil e tempi sul Galaxy S26 Ultra sono sconosciuti. Se manca, l'app lo dichiara e manda tutto in «Da verificare».
 2. **`vite dev` / `vite build`** e **`tsc` sui file `.tsx`**: Vite e i tipi React non erano installabili. L'interfaccia è stata compilata e provata con esbuild; la build Vite è il primo punto da controllare (`npm install && npm run build`). `build` non esegue `tsc`, per non bloccarsi su errori di tipo non visti; usa `npm run typecheck` a parte.
 3. **Download online del catalogo**: dalla sandbox YGOPRODeck non era raggiungibile, quindi non so se il sito consente la richiesta dal browser (CORS). Il ripiego «Importa da file» è garantito e testato.
 4. **Versioni dei pacchetti OCR** (`tesseract.js ^5.1.1`, `@tesseract.js-data/eng ^1.0.0`) e struttura dei loro file: indicate a memoria, non verificate.
@@ -76,10 +76,31 @@ Temi tramite variabili CSS (`html[data-theme]`), scelta salvata in `localStorage
 ## Scanner a schermo intero (modalità pila)
 
 - A fotocamera accesa lo scanner occupa tutto lo schermo e la pagina non scorre; opzioni in un menu a tendina in basso.
-- **Modalità pila**: la carta letta può restare; si rilegge solo quando l'immagine cambia davvero (un'altra carta sopra, o la stessa tolta e rimessa). Il confronto ignora i cambi di luce, quindi accendere la torcia non provoca letture doppie.
-- **Copie ripetute**: se la lettura è la stessa stampa dell'ultima aggiunta NON viene aggiunta; compare «+1 +2 +3 +4 / No». Nulla è salvato finché non rispondi. Le risposte non date alla chiusura dello scanner non si perdono in silenzio: le rarità finiscono in «Da verificare», le copie ripetute vengono segnalate.
-- **Rarità incerta**: scelta con un tocco sullo scanner; mai preimpostata.
+- **Niente guida fissa**: `src/scan/cardfind.ts` trova la carta nell'inquadratura (colore di sfondo dai bordi, macchia più grande, proporzioni 59×86, inclinazione) e la raddrizza prima della lettura; il suo contorno è disegnato a schermo. Se non la trova ripiega sul riquadro centrale. Limiti: carta e sfondo dello stesso colore (nero su nero) non si distinguono; la prospettiva non è corretta; si assume il titolo in alto (le foto caricate provano anche le rotazioni).
+- **Lettura**: codice set (fascia sotto l'illustrazione, ≈67-78% dell'altezza) e nome (fascia in alto) con soglia ADATTIVA (regge carte colorate e bordi neri), più preparazioni alternative per ogni tentativo. Tutti i codici visti nelle varie prove sono candidati: si verificano sul catalogo (`identifyReading`), con correzioni O/0, S/5, Y/V… ammesse solo se il nome conferma. Il nome conta anche se tagliato o con rumore ai lati (inizio del titolo, almeno due parole, o una lunga e intera).
+- **Modalità pila**: la carta letta può restare; si rilegge solo quando l'immagine cambia davvero oppure quando una carta scivola dentro (movimento netto e poi fermo: una copia identica). Il confronto ignora i cambi di luce; il riferimento si aggiorna, così la lenta deriva di fuoco o esposizione non è una carta nuova.
+- **Copie ripetute**: la stessa stampa dell'ultima aggiunta NON viene aggiunta; compare «+1 +2 +3 +4 / No», una sola richiesta per stampa, che scade da sola dopo 12 s senza aggiungere nulla. Dopo «No» non la richiede finché non arriva una carta diversa.
+- **Lettura non riuscita**: nessuna scrittura a caso. Si riprova (altra preparazione), poi si scatta una foto ferma alla massima risoluzione del sensore (`ImageCapture.takePhoto`, se il browser la offre), e solo allora si chiede all'utente una foto con l'app Fotocamera (o dalla galleria). Chi salta, o chiude lo scanner, ottiene una voce in «Da verificare» con la miniatura.
+- **Rarità incerta**: scelta con un tocco; mai preimpostata. Una sola richiesta per stampa.
 - **Torcia**: pulsante in alto; se la lettura non trova il codice la accende da sola (impostazione disattivabile) e riprova una volta; la accende anche con poca luce.
 - **Precisione**: Veloce / Normale / Massima (due letture concordi). Preferenze salvate solo su questo dispositivo.
-- «Rileggi»: rilegge la carta; se riesce dopo un fallimento, la richiesta di verifica lasciata dal tentativo fallito viene archiviata.
-- Se l'OCR non si carica l'app lo dichiara e le carte vanno in «Da verificare» con la foto.
+- La fotocamera è richiesta a 3840×2160 (il browser sceglie il più vicino disponibile).
+
+## Importazione (foto, PDF, CSV, testo) — pannello nella scheda Scansiona
+
+- **Foto**: `readPhoto` (trova la carta, prova anche le rotazioni 90°/180°); se è certa si aggiunge come con lo scanner, se manca solo la rarità si sceglie con un tocco, altrimenti «Da verificare».
+- **CSV/TSV**: separatore riconosciuto da solo, colonne in italiano o inglese (anche l'export di questa app), ogni riga verificata sul catalogo (codice, nome, rarità, lingua, edizione, condizione, posizione, quantità). Mai rarità indovinata. Rapporto riga per riga; si aggiungono solo le verificate DOPO conferma; le dubbie vanno in «Da verificare» o si scaricano come CSV da correggere (colonna «problema»).
+- **PDF**: pdf.js (copia locale in `public/vendor/pdfjs`, Apache-2.0, caricato solo quando serve). Per pagina: scritte → righe con codice set; solo immagine → OCR come elenco scansionato, altrimenti letta come foto di una carta. Stesso rapporto del CSV.
+- **Testo (.txt)**: righe tipo «3x LOB-EN001 Nome Rarità».
+
+## Banco di prova dell'OCR (cartella `lab/`, NON nel progetto)
+
+Per misurare lo scanner senza carte vere è stato usato Tesseract 5.3.4 (lo stesso motore di tesseract.js) su carte **finte** disegnate con il layout reale, fotografate in 11 condizioni (ideale, inclinata, sfocata, buio con rumore, riflesso, piccola, prospettiva, verticale, 4K, girata 90° e 180°) contro un catalogo con carte-esca dai codici e nomi simili. Metrica centrale: **carte identificate sbagliate = 0** (meglio non leggere che leggere male).
+
+I font e i colori sono inventati: confermano la logica (fasce, soglia adattiva, ricerca della carta, verifica sul catalogo), NON la precisione su carte vere (foil, olografie, bustine, riflessi reali, font Matrix).
+
+Risultato dell'ultima prova (88 foto finte, lettura da foto con tutte le rotazioni): **59 identificate, 29 non lette, 0 sbagliate**. Le non lette sono soprattutto sfocatura forte e buio con rumore (1/8 ciascuna) e le carte dalla cornice scura (trappole viola, link blu), dove il codice nero su fondo scuro resta il punto debole. 'Non letta' non è un errore: porta alla foto HD, alla richiesta di una foto e infine a «Da verificare».
+
+## Test automatici
+
+81 test Node (`npm test`), 19 test IndexedDB in Chrome (`npm run test:browser`), 70 controlli dell'interfaccia in Chrome con fotocamera finta, OCR finto, CSV, testo, PDF (pdf.js vero) e foto (`npm run test:ui`).

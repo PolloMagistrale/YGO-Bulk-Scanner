@@ -104,10 +104,39 @@ async function cardsToCandidates(catalog: CatalogLookup, ids: number[]): Promise
   return out;
 }
 
+/** Parole (almeno 3 lettere) di un testo normalizzato. */
+function tokens(text: string): string[] {
+  return normalizeText(text).split(' ').filter((t) => t.replace(/[^a-z]/g, '').length >= 3);
+}
+
+/**
+ * Quanto il testo letto corrisponde a un nome di carta. Oltre alla somiglianza dell'intera stringa
+ * considera i casi tipici di una lettura imperfetta, sempre con il codice già a favore di QUESTA carta:
+ *  - titolo tagliato o con un errore: la parte letta coincide con l'inizio del nome;
+ *  - rumore ai lati: almeno due parole lette coincidono con parole del nome (o una sola, lunga e intera).
+ */
+function nameScore(nameText: string, name: string): number {
+  let best = similarity(nameText, name);
+  const read = normalizeText(nameText);
+  const full = normalizeText(name);
+  if (read.length >= 8) {
+    if (full.includes(read)) best = Math.max(best, 0.85);
+    if (similarity(read, full.slice(0, read.length)) >= 0.85) best = Math.max(best, 0.82);
+  }
+  const rt = tokens(nameText);
+  const ft = tokens(name);
+  if (rt.length > 0 && ft.length > 0) {
+    const matched = rt.filter((t) => ft.some((f) => similarity(t, f) >= 0.8));
+    const enough = matched.length >= 2 || (rt.length === 1 && matched.length === 1 && (rt[0] as string).length >= 6);
+    if (enough && matched.length / rt.length >= 0.6) best = Math.max(best, 0.82);
+  }
+  return best;
+}
+
 function bestNameSimilarity(nameText: string, card: CatalogCardInfo): number {
   let best = 0;
   for (const name of Object.values(card.names)) {
-    if (typeof name === 'string') best = Math.max(best, similarity(nameText, name));
+    if (typeof name === 'string') best = Math.max(best, nameScore(nameText, name));
   }
   return best;
 }

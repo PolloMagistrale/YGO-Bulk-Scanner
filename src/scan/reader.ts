@@ -1,4 +1,5 @@
-import { detectEdition, extractNameText, extractSetCode, type CodeRead } from './extract';
+import { findCard, rectifyCard, type CardQuad } from './cardfind';
+import { detectEdition, extractNameText, extractSetCodes, type CodeRead } from './extract';
 import { prepareForOcr, scaleFor, type PrepKind } from './imageprep';
 import type { OcrEngine } from './ocr';
 import type { Reading } from './pipeline';
@@ -29,20 +30,33 @@ export interface Region {
   y1: number;
 }
 
-export const NAME_REGION: Region = { x0: 0.02, y0: 0.02, x1: 0.86, y1: 0.15 };
-/** Il codice sta subito sotto l'illustrazione; la descrizione della carta (che non serve) comincia più in basso e va esclusa. */
-export const CODE_REGION: Region = { x0: 0.04, y0: 0.57, x1: 1, y1: 0.72 };
+export const CARD_ASPECT = 59 / 86; // larghezza / altezza di una carta Yu-Gi-Oh!
+
+/** Rettangolo guida di default, in pixel del video, centrato e con proporzioni di carta. */
+export function guideRect(vw: number, vh: number): GuideRect {
+  let h = vh * 0.92;
+  let w = h * CARD_ASPECT;
+  if (w > vw * 0.92) {
+    w = vw * 0.92;
+    h = w / CARD_ASPECT;
+  }
+  return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
+}
+
+export const NAME_REGION: Region = { x0: 0.04, y0: 0.03, x1: 0.82, y1: 0.125 };
+/** Il codice sta subito sotto l'illustrazione (≈71-74% dell'altezza), a destra; a sinistra c'è «1st Edition». Sopra c'è l'illustrazione, sotto la riga del tipo e la descrizione (che non serve). */
+export const CODE_REGION: Region = { x0: 0.04, y0: 0.675, x1: 1, y1: 0.775 };
 /** Ripiego, più larga, solo se la fascia del codice non ha dato nulla. */
 export const LOWER_REGION: Region = { x0: 0, y0: 0.5, x1: 1, y1: 0.8 };
 
-const MAX_SHOT_HEIGHT = 1400;
+const MAX_SHOT_HEIGHT = 1600;
 const MAX_CROP_SIDE = 2400;
 
 /** Ordine dei tentativi di preparazione del codice, per ogni tentativo successivo sulla stessa carta. */
 const CODE_ORDER: ReadonlyArray<readonly PrepKind[]> = [
-  ['bin', 'bin_flip', 'gray'],
-  ['bin_flip', 'gray', 'bin'],
-  ['gray', 'bin', 'bin_flip'],
+  ['adapt', 'adapt_flip', 'bin'],
+  ['adapt_flip', 'gray', 'bin_flip'],
+  ['gray', 'adapt', 'bin'],
 ];
 
 export interface ReadOptions {
@@ -52,6 +66,10 @@ export interface ReadOptions {
   skipNameWhenSure: boolean;
   /** Conserva i ritagli (per «Mostra lettura»). */
   keepCrops: boolean;
+  /** Cerca la carta nell'inquadratura (default sì). */
+  findCard?: boolean;
+  /** Rotazione a quarti di giro, per foto con la carta girata. */
+  quarterTurns?: number;
 }
 
 export interface ReadDebug {
@@ -59,6 +77,8 @@ export interface ReadDebug {
   codeRaw: string;
   nameRaw: string;
   passes: string[];
+  /** La carta è stata trovata e raddrizzata (altrimenti si è usata la guida fissa). */
+  found: boolean;
   ms: number;
   codeCrop?: string;
   nameCrop?: string;
@@ -69,13 +89,95 @@ export interface CardRead {
   debug: ReadDebug;
 }
 
-export function drawShot(video: HTMLVideoElement, g: GuideRect): HTMLCanvasElement {
-  const scale = Math.min(1, MAX_SHOT_HEIGHT / g.h);
-  const shot = document.createElement('canvas');
-  shot.width = Math.max(1, Math.round(g.w * scale));
-  shot.height = Math.max(1, Math.round(g.h * scale));
-  shot.getContext('2d')?.drawImage(video, g.x, g.y, g.w, g.h, 0, 0, shot.width, shot.height);
-  return shot;
+export type ShotSource = HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | ImageBitmap;
+
+export function sourceSize(src: ShotSource): { w: number; h: number } {
+  if (src instanceof HTMLVideoElement) return { w: src.videoWidth, h: src.videoHeight };
+  if (src instanceof HTMLImageElement) return { w: src.naturalWidth, h: src.naturalHeight };
+  return { w: (src as { width: number }).width, h: (src as { height: number }).height };
+}
+
+/**
+ * Riduce un'immagine a `outW` pixel di larghezza a passi dimezzanti, con filtro di qualità alta:
+ * una sola riduzione brusca (4K → 240 px) produce aliasing che fa perdere la carta nello sfondo a righe.
+ */
+export function downscaleTo(src: ShotSource, outW: number): HTMLCanvasElement {
+  const { w, h } = sourceSize(src);
+  const outH = Math.max(16, Math.round((outW * h) / w));
+  let cur: ShotSource = src;
+  let cw = w;
+  let ch = h;
+  while (cw / 2 > outW) {
+    cw = Math.max(outW, Math.round(cw / 2));
+    ch = Math.max(16, Math.round((cw * h) / w));
+    const step = document.createElement('canvas');
+    step.width = cw;
+    step.height = ch;
+    const sctx = step.getContext('2d');
+    if (!sctx) break;
+    sctx.imageSmoothingQuality = 'high';
+    sctx.drawImage(cur, 0, 0, cw, ch);
+    cur = step;
+  }
+  const out = document.createElement('canvas');
+  out.width = outW;
+  out.height = outH;
+  const octx = out.getContext('2d', { willReadFrequently: true });
+  if (octx) {
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(cur, 0, 0, outW, outH);
+  }
+  return out;
+}
+
+export interface Shot {
+  canvas: HTMLCanvasElement;
+  /** La carta è stata trovata e raddrizzata (altrimenti si è ritagliata la guida fissa). */
+  found: boolean;
+  quad: CardQuad | null;
+}
+
+function rotated(canvas: HTMLCanvasElement, quarterTurns: number): HTMLCanvasElement {
+  const t = ((quarterTurns % 4) + 4) % 4;
+  if (t === 0) return canvas;
+  const out = document.createElement('canvas');
+  out.width = t % 2 === 1 ? canvas.height : canvas.width;
+  out.height = t % 2 === 1 ? canvas.width : canvas.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return canvas;
+  ctx.translate(out.width / 2, out.height / 2);
+  ctx.rotate((t * Math.PI) / 2);
+  ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  return out;
+}
+
+/**
+ * Prende la carta dall'inquadratura: la cerca da sola (qualunque posizione, dimensione e leggera
+ * inclinazione) e la raddrizza; se non la trova ritaglia la guida fissa. `quarterTurns` serve alle
+ * foto caricate, dove la carta può essere girata.
+ */
+export function drawShot(src: ShotSource, g: GuideRect, opts: { find?: boolean; quarterTurns?: number } = {}): Shot {
+  const { w: sw, h: sh } = sourceSize(src);
+  let quad: CardQuad | null = null;
+  if (opts.find !== false && sw > 0 && sh > 0) {
+    const small = downscaleTo(src, 240);
+    const sctx = small.getContext('2d', { willReadFrequently: true });
+    if (sctx) {
+      const found = findCard(sctx.getImageData(0, 0, small.width, small.height));
+      if (found && found.score >= 0.6) quad = found;
+    }
+  }
+  let canvas: HTMLCanvasElement;
+  if (quad) {
+    canvas = rectifyCard(src, sw, sh, quad, Math.min(MAX_SHOT_HEIGHT, Math.max(600, Math.round(quad.h * sw * 1.0))));
+  } else {
+    const scale = Math.min(1, MAX_SHOT_HEIGHT / g.h);
+    canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(g.w * scale));
+    canvas.height = Math.max(1, Math.round(g.h * scale));
+    canvas.getContext('2d')?.drawImage(src, g.x, g.y, g.w, g.h, 0, 0, canvas.width, canvas.height);
+  }
+  return { canvas: rotated(canvas, opts.quarterTurns ?? 0), found: quad !== null, quad };
 }
 
 /** Ritaglia una fascia, la ingrandisce/riduce e la prepara per l'OCR. */
@@ -107,14 +209,36 @@ function thumbOf(shot: HTMLCanvasElement): string {
   return thumb.toDataURL('image/jpeg', 0.6);
 }
 
-export async function readCard(video: HTMLVideoElement, g: GuideRect, engine: OcrEngine, opts: ReadOptions): Promise<CardRead> {
+/** Lo stesso codice letto in più prove vale di più (ma resta una lettura, non una certezza). */
+function boosted(v: { confidence: number; count: number }): number {
+  return Math.min(0.95, v.confidence + 0.08 * (v.count - 1));
+}
+
+function bestCode(seen: Map<string, { confidence: number; count: number }>): CodeRead | null {
+  let best: CodeRead | null = null;
+  for (const [text, v] of seen) {
+    const c = boosted(v);
+    if (!best || c > best.confidence) best = { text, confidence: c };
+  }
+  return best;
+}
+
+export async function readCard(video: ShotSource, g: GuideRect, engine: OcrEngine, opts: ReadOptions): Promise<CardRead> {
   const t0 = performance.now();
-  const shot = drawShot(video, g);
+  const taken = drawShot(video, g, { find: opts.findCard !== false, quarterTurns: opts.quarterTurns });
+  const shot = taken.canvas;
   const thumbnail = thumbOf(shot);
   const passes: string[] = [];
   let codeRaw = '';
   let nameRaw = '';
   let code: CodeRead | null = null;
+  const seen = new Map<string, { confidence: number; count: number }>();
+  const addCodes = (words: Parameters<typeof extractSetCodes>[0]): void => {
+    for (const c of extractSetCodes(words)) {
+      const prev = seen.get(c.text);
+      seen.set(c.text, { confidence: Math.max(prev?.confidence ?? 0, c.confidence), count: (prev?.count ?? 0) + 1 });
+    }
+  };
   let codeCrop: string | undefined;
   let nameCrop: string | undefined;
 
@@ -126,8 +250,8 @@ export async function readCard(video: HTMLVideoElement, g: GuideRect, engine: Oc
     const res = await engine.recognize(crop, 'code');
     passes.push(`codice:${kind}`);
     codeRaw += `${res.text}\n`;
-    const found = extractSetCode(res.words);
-    if (found && (!code || found.confidence > code.confidence)) code = found;
+    addCodes(res.words);
+    code = bestCode(seen);
     if (code && code.confidence >= 0.8) break;
   }
   if (!code) {
@@ -136,20 +260,23 @@ export async function readCard(video: HTMLVideoElement, g: GuideRect, engine: Oc
     const res = await engine.recognize(crop, 'full');
     passes.push('codice:metà-bassa');
     codeRaw += `${res.text}\n`;
-    code = extractSetCode(res.words);
+    addCodes(res.words);
+    code = bestCode(seen);
   }
 
   // ---- 2. nome (conferma del codice)
   let nameText = '';
   const sure = code !== null && code.confidence >= 0.93;
   if (!(opts.skipNameWhenSure && sure)) {
-    const nameKind: PrepKind = opts.attempt % 2 === 0 ? 'bin' : 'gray';
+    const nameKind: PrepKind = (['adapt', 'gray', 'adapt_flip'] as const)[opts.attempt % 3] as PrepKind;
     const crop = cropPrepared(shot, NAME_REGION, scaleFor(shot.height, 0.055, 36, 0.5, 2), nameKind);
     if (opts.keepCrops) nameCrop = crop.toDataURL('image/png');
     const res = await engine.recognize(crop, 'name');
     passes.push(`nome:${nameKind}`);
     nameRaw = res.text;
     nameText = extractNameText(res.words);
+    // Meno di 4 lettere è rumore (stelle, icone, riflessi), non un titolo: meglio nessun nome che uno finto.
+    if (nameText.replace(/[^\p{L}]/gu, '').length < 4) nameText = '';
   }
 
   const reading: Reading = {
@@ -160,6 +287,7 @@ export async function readCard(video: HTMLVideoElement, g: GuideRect, engine: Oc
     source: 'ocr',
     thumbnail,
     rawText: `${codeRaw}\n${nameRaw}`.trim(),
+    codeAlternatives: [...seen.entries()].map(([text, v]) => ({ text, confidence: boosted(v), count: v.count })).sort((a, b) => b.confidence - a.confidence).slice(0, 8),
   };
-  return { reading, debug: { attempt: opts.attempt, codeRaw: codeRaw.trim(), nameRaw: nameRaw.trim(), passes, ms: Math.round(performance.now() - t0), codeCrop, nameCrop } };
+  return { reading, debug: { attempt: opts.attempt, codeRaw: codeRaw.trim(), nameRaw: nameRaw.trim(), passes, found: taken.found, ms: Math.round(performance.now() - t0), codeCrop, nameCrop } };
 }

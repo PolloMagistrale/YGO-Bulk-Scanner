@@ -468,3 +468,21 @@ html.scanning .toast { bottom: auto; top: calc(64px + env(safe-area-inset-top, 0
 .decision-card p { margin: 0; }
 .last-set { font-size: .78rem; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .last-card .last-text { flex: 1; }
+
+.guide[data-found="yes"] { border-color: color-mix(in srgb, var(--ok) 70%, #fff); transition: left .15s, top .15s, width .15s, height .15s, transform .15s, box-shadow .2s; box-shadow: none; }
+.guide[data-found="no"] { border-style: dashed; opacity: .75; }
+
+/* ---- importazione */
+.import-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.import-panel h3 { margin: 0; }
+.import-jobs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.import-job { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 6px; }
+.import-job[data-state="error"] { border-color: var(--bad, #c0392b); }
+.import-head { display: flex; gap: 10px; align-items: center; }
+.import-lines { list-style: none; margin: 0; padding: 0; font-size: .9rem; }
+.import-done { margin: 0; color: var(--ok); font-weight: 600; }
+.import-table { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.import-table table { border-collapse: collapse; width: 100%; font-size: .82rem; }
+.import-table th, .import-table td { padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+.import-table tr[data-status="review"] td:last-child { color: var(--warn); }
+.import-table tr[data-status="ok"] td:last-child { color: var(--ok); }
