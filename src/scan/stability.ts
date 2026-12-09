@@ -62,6 +62,12 @@ export interface TrackerConfig {
   changeThreshold: number;
   /** Modalità pila: sotto questa differenza, dopo un movimento, l'immagine è di nuovo la stessa carta. */
   sameThreshold: number;
+  /** Modalità pila: se true, una carta fatta scivolare dentro (movimento netto e poi fermo) conta come nuova anche se l'immagine finale è quasi identica, cioè una copia della stessa carta. */
+  captureOnSlide: boolean;
+  /** Movimento medio tra fotogrammi consecutivi oltre il quale si considera che qualcosa scivoli. */
+  slideMotion: number;
+  /** Fotogrammi consecutivi di movimento netto necessari per contare uno scivolamento. */
+  slideFrames: number;
 }
 
 export const DEFAULT_TRACKER_CONFIG: TrackerConfig = {
@@ -70,8 +76,11 @@ export const DEFAULT_TRACKER_CONFIG: TrackerConfig = {
   stableFrames: 6,
   emptyFrames: 8,
   mode: 'single',
-  changeThreshold: 9,
-  sameThreshold: 6,
+  changeThreshold: 14,
+  sameThreshold: 10,
+  captureOnSlide: false,
+  slideMotion: 5,
+  slideFrames: 2,
 };
 
 export interface TrackerOutput {
@@ -100,6 +109,8 @@ export class ScanTracker {
   /** Modalità pila: il fotogramma dell'ultima carta acquisita. */
   private reference: GrayFrame | null = null;
   private rebase = false;
+  private slideRun = 0;
+  private slid = false;
 
   constructor(config: Partial<TrackerConfig> = {}) {
     this.cfg = { ...DEFAULT_TRACKER_CONFIG, ...config };
@@ -118,6 +129,8 @@ export class ScanTracker {
     this.empties = 0;
     this.reference = null;
     this.rebase = false;
+    this.slideRun = 0;
+    this.slid = false;
   }
 
   /**
@@ -184,6 +197,9 @@ export class ScanTracker {
         }
         break;
       case 'settling':
+        // Movimento netto e ripetuto = una carta che scivola dentro (anche se alla fine l'immagine è la stessa).
+        this.slideRun = motion > this.cfg.slideMotion ? this.slideRun + 1 : 0;
+        if (this.slideRun >= this.cfg.slideFrames) this.slid = true;
         if (!present) {
           this.state = 'empty';
           this.stable = 0;
@@ -193,12 +209,14 @@ export class ScanTracker {
           if (this.stable >= this.cfg.stableFrames) {
             if (this.cfg.mode === 'stack') {
               const same = this.reference !== null && meanAbsDiffNormalized(this.reference, frame) < this.cfg.sameThreshold;
+              const slid = this.slid && this.cfg.captureOnSlide;
               this.state = 'held';
               this.empties = 0;
-              if (!same) {
-                this.reference = frame;
-                capture = true;
-              }
+              this.slid = false;
+              this.slideRun = 0;
+              // Il riferimento si aggiorna sempre: una lenta deriva (messa a fuoco, esposizione) non diventa una «carta nuova».
+              this.reference = frame;
+              if (!same || slid) capture = true;
             } else {
               this.state = 'await_removal';
               this.empties = 0;
@@ -221,7 +239,10 @@ export class ScanTracker {
         } else {
           this.empties = 0;
           const ref = this.reference;
-          if (ref && ref.width === frame.width && ref.height === frame.height && meanAbsDiffNormalized(ref, frame) > this.cfg.changeThreshold) {
+          this.slideRun = motion > this.cfg.slideMotion ? this.slideRun + 1 : 0;
+          const slideNow = this.cfg.captureOnSlide && this.slideRun >= this.cfg.slideFrames;
+          if (slideNow || (ref && ref.width === frame.width && ref.height === frame.height && meanAbsDiffNormalized(ref, frame) > this.cfg.changeThreshold)) {
+            this.slid = this.slid || slideNow;
             this.state = 'settling';
             this.stable = 0;
           }

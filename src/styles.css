@@ -462,3 +462,9 @@ html.scanning .toast { bottom: auto; top: calc(64px + env(safe-area-inset-top, 0
   .scanline, .hero-line, .mini::before, .scan-pop-ring { animation: none !important; }
   * { transition: none !important; }
 }
+
+.last-card .last-thumb, .decision-card .last-thumb { height: 56px; width: auto; border-radius: 4px; flex: none; }
+.decision-card { display: flex; gap: 10px; align-items: center; }
+.decision-card p { margin: 0; }
+.last-set { font-size: .78rem; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.last-card .last-text { flex: 1; }

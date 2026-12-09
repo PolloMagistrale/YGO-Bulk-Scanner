@@ -30,7 +30,7 @@ interface LogLine {
 
 /** Cosa c'è da decidere prima di andare avanti. Le decisioni si mettono in coda: nessuna carta si perde. */
 type Decision =
-  | { id: number; kind: 'dup'; input: NewItemInput; label: string; key: string; seen: number }
+  | { id: number; kind: 'dup'; input: NewItemInput; label: string; key: string; seen: number; thumb?: string }
   | { id: number; kind: 'rarity'; identified: Identified; edition: Edition | null; reading: Reading };
 
 interface LastCard {
@@ -38,6 +38,7 @@ interface LastCard {
   input: NewItemInput;
   key: string;
   copies: number;
+  thumb?: string;
 }
 
 /** Stessa area che viene ritagliata per l'OCR, espressa in percentuale del riquadro video. */
@@ -222,7 +223,7 @@ export function ScanView({ active }: { active: boolean }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<CameraSession | null>(null);
   const torchRef = useRef<TorchControl | null>(null);
-  const trackerRef = useRef(new ScanTracker({ mode: 'stack', stableFrames: 4, emptyFrames: 6 }));
+  const trackerRef = useRef(new ScanTracker({ mode: 'stack', stableFrames: 6, emptyFrames: 8, captureOnSlide: true }));
   const ocrRef = useRef<OcrEngine | null>(null);
   const busyRef = useRef(false);
   const queuedRef = useRef(false);
@@ -236,6 +237,8 @@ export function ScanView({ active }: { active: boolean }) {
   const captureRef = useRef<(reread?: boolean) => Promise<void>>(async () => undefined);
   const decisionsRef = useRef<Decision[]>([]);
   const lastPendingRef = useRef<string | null>(null);
+  /** Stampa per cui l'utente ha detto «No»: non si richiede finché non arriva una carta diversa. */
+  const suppressKeyRef = useRef<string | null>(null);
 
   const [prefs, setPrefsState] = useState<ScanPrefs>(() => loadScanPrefs());
   const [running, setRunning] = useState(false);
@@ -261,6 +264,17 @@ export function ScanView({ active }: { active: boolean }) {
 
   runtime.current = { data, scanLocationId, prefs };
   decisionsRef.current = decisions;
+  const headDupId = decisions[0]?.kind === 'dup' ? decisions[0].id : null;
+  useEffect(() => {
+    // La richiesta «quante copie?» scade da sola: nulla viene aggiunto senza una risposta.
+    if (headDupId === null) return;
+    const t = window.setTimeout(() => {
+      const d = decisionsRef.current.find((x) => x.id === headDupId);
+      if (d && d.kind === 'dup') suppressKeyRef.current = d.key;
+      setDecisions((list) => list.filter((x) => x.id !== headDupId));
+    }, 12000);
+    return () => window.clearTimeout(t);
+  }, [headDupId]);
   const catalogReady = data.catalogMeta !== null;
 
   const setPrefs = useCallback((next: ScanPrefs) => {
@@ -305,20 +319,21 @@ export function ScanView({ active }: { active: boolean }) {
       setFlash((f) => ({ id: (f?.id ?? 0) + 1, kind: outcome.kind === 'added' ? 'ok' : outcome.kind === 'pending' ? 'pending' : 'confirm' }));
       if (outcome.kind === 'added') {
         lastKeyRef.current = outcome.key;
-        setLast({ label: outcome.label, input: outcome.input, key: outcome.key, copies: outcome.input.quantity ?? 1 });
+        suppressKeyRef.current = null;
+        setLast({ label: outcome.label, input: outcome.input, key: outcome.key, copies: outcome.input.quantity ?? 1, thumb: reading?.thumbnail });
         setSessionCount((n) => n + (outcome.input.quantity ?? 1));
         addLog(`Aggiunta: ${outcome.label}`, 'ok');
         vibrate(25);
         if (!inCamera) toast(`Aggiunta: ${outcome.label}`, { label: 'Annulla', run: async () => void (await repo.undoLast()) });
       } else if (outcome.kind === 'duplicate') {
-        vibrate([20, 40, 20]);
+        if (suppressKeyRef.current === outcome.key) return; // già detto «No» per questa carta
         setDecisions((list) => {
-          const head = list[0];
-          if (head && head.kind === 'dup' && head.key === outcome.key) {
-            return [{ ...head, seen: head.seen + 1 }, ...list.slice(1)];
-          }
+          // Mai più di una richiesta per la stessa stampa: le riletture della stessa carta non si accumulano.
+          const existing = list.find((x) => x.kind === 'dup' && x.key === outcome.key);
+          if (existing) return list.map((x) => (x === existing && x.kind === 'dup' ? { ...x, seen: x.seen + 1 } : x));
+          vibrate([20, 40, 20]);
           decisionId.current += 1;
-          return [...list, { id: decisionId.current, kind: 'dup', input: outcome.input, label: outcome.label, key: outcome.key, seen: 1 }];
+          return [...list, { id: decisionId.current, kind: 'dup', input: outcome.input, label: outcome.label, key: outcome.key, seen: 1, thumb: reading?.thumbnail }];
         });
       } else if (outcome.kind === 'pending') {
         addLog(`Da verificare: ${outcome.pending.detail}`, 'pending');
@@ -326,11 +341,14 @@ export function ScanView({ active }: { active: boolean }) {
         vibrate(60);
         if (!inCamera) toast('Salvata in «Da verificare»');
       } else if (!outcome.identified.needsLanguageChoice && outcome.identified.needsRarityChoice && reading) {
-        // Manca solo la rarità: si sceglie con un tocco, senza aprire finestre.
-        decisionId.current += 1;
-        const id = decisionId.current;
-        setDecisions((list) => [...list, { id, kind: 'rarity', identified: outcome.identified, edition: outcome.edition, reading }]);
-        vibrate([20, 40, 20]);
+        // Manca solo la rarità: si sceglie con un tocco, senza aprire finestre. Una sola richiesta per stampa.
+        const pk = outcome.identified.printKey;
+        setDecisions((list) => {
+          if (list.some((x) => x.kind === 'rarity' && x.identified.printKey === pk)) return list;
+          decisionId.current += 1;
+          vibrate([20, 40, 20]);
+          return [...list, { id: decisionId.current, kind: 'rarity', identified: outcome.identified, edition: outcome.edition, reading }];
+        });
       } else {
         setConfirm(outcome);
       }
@@ -364,13 +382,14 @@ export function ScanView({ active }: { active: boolean }) {
 
       const plan = attemptsFor(p.mode);
       let torchRetried = false;
+      let tries = 0;
       for (;;) {
         let best: { read: CardRead; ident: Identification } | null = null;
         let agreed = false;
         let firstKey: string | null = null;
         for (let attempt = 0; attempt < plan.max; attempt++) {
           const g = guideRect(video.videoWidth, video.videoHeight);
-          const read = await readCard(video, g, engine, { attempt, skipNameWhenSure: plan.skipNameWhenSure, keepCrops: p.showReading });
+          const read = await readCard(video, g, engine, { attempt: attempt + tries, skipNameWhenSure: plan.skipNameWhenSure, keepCrops: p.showReading });
           const ident = await identifyReading(read.reading, catalog);
           setDebug({ read: read.debug, verdict: ident.status === 'identified' ? `Identificata: ${ident.card.names.en}` : ident.detail });
           if (!best || readScore(read, ident) > readScore(best.read, best.ident)) best = { read, ident };
@@ -405,6 +424,13 @@ export function ScanView({ active }: { active: boolean }) {
           ident = { status: 'needs_review', reason: 'confidenza_bassa', detail: 'Le letture della stessa carta non concordano.', candidates: [{ cardId: ident.card.id, name: ident.card.names.en }] };
         }
         if (unread) setHint('Non riesco a leggere il codice. Avvicina la carta, evita i riflessi o illumina meglio, poi tocca «Rileggi».', 7000);
+        // Lettura non riuscita: si riprova (con altra preparazione dell'immagine) prima di scrivere qualcosa in «Da verificare».
+        if (ident.status === 'needs_review' && !reread && tries < 2 && trackerRef.current.getState() === 'held') {
+          tries += 1;
+          setHint('Non sono sicuro: riprovo la lettura…', 2500);
+          await sleep(500);
+          continue;
+        }
         const outcome = await commitReading(best.read.reading, ident, deps);
         if (outcome.kind === 'pending') {
           lastPendingRef.current = outcome.pending.id;
@@ -437,13 +463,14 @@ export function ScanView({ active }: { active: boolean }) {
     async (decision: Extract<Decision, { kind: 'dup' }>, copies: number) => {
       setDecisions((list) => list.filter((x) => x.id !== decision.id));
       if (copies <= 0) {
+        suppressKeyRef.current = decision.key;
         addLog(`Non aggiunta: ${decision.label}`, 'info');
         return;
       }
       const r = await run(() => repo.addItem({ ...decision.input, quantity: copies }));
       if (r.ok) {
         lastKeyRef.current = decision.key;
-        setLast((prev) => ({ label: decision.label, input: decision.input, key: decision.key, copies: (prev && prev.key === decision.key ? prev.copies : 0) + copies }));
+        setLast((prev) => ({ label: decision.label, input: decision.input, key: decision.key, copies: (prev && prev.key === decision.key ? prev.copies : 0) + copies, thumb: decision.thumb ?? prev?.thumb }));
         setSessionCount((n) => n + copies);
         addLog(`+${copies}: ${decision.label}`, 'ok');
       }
@@ -482,7 +509,7 @@ export function ScanView({ active }: { active: boolean }) {
         const key = printKeyOf(built.input);
         lastKeyRef.current = key;
         const label = `${built.input.cardName} (${built.input.setCode})`;
-        setLast({ label, input: built.input, key, copies: 1 });
+        setLast({ label, input: built.input, key, copies: 1, thumb: decision.reading.thumbnail });
         setSessionCount((n) => n + 1);
         addLog(`Aggiunta: ${label}`, 'ok');
       }
@@ -618,6 +645,7 @@ export function ScanView({ active }: { active: boolean }) {
       setTorchInfo({ supported: session.torch.supported, on: false });
       trackerRef.current.reset();
       lastKeyRef.current = null;
+      suppressKeyRef.current = null;
       lowLightTicks.current = 0;
       lowLightDone.current = false;
       setSessionCount(0);
@@ -760,7 +788,10 @@ export function ScanView({ active }: { active: boolean }) {
         <div className="scanner-bottom">
           {head?.kind === 'dup' && (
             <div className="decision" role="group" aria-label="Copie della stessa carta">
-              <p><strong>{head.input.cardName}</strong> ancora? {head.seen > 1 ? `Vista ${head.seen} volte.` : ''} Quante copie aggiungo?</p>
+              <div className="decision-card">
+                {head.thumb && <img className="last-thumb" src={head.thumb} alt="" />}
+                <p><strong>{head.input.cardName}</strong><br /><span className="last-set">{head.input.setName} · {head.input.setCode}</span><br />Un'altra copia? Quante aggiungo?</p>
+              </div>
               <div className="quick">
                 {[1, 2, 3, 4].map((n) => <button key={n} type="button" className="primary" onClick={() => void answerDup(head, n)}>+{n}</button>)}
                 <button type="button" onClick={() => void answerDup(head, 0)}>No</button>
@@ -780,7 +811,12 @@ export function ScanView({ active }: { active: boolean }) {
           )}
           {!head && last && (
             <div className="last-card">
-              <div className="last-text"><strong>{last.label}</strong><small>{last.copies > 1 ? `×${last.copies} aggiunte` : 'Aggiunta'}</small></div>
+              {last.thumb && <img className="last-thumb" src={last.thumb} alt="" />}
+              <div className="last-text">
+                <strong>{last.input.cardName}</strong>
+                <span className="last-set">{last.input.setName} · {last.input.setCode}</span>
+                <small>{last.input.rarity}{last.copies > 1 ? ` · ×${last.copies}` : ''}</small>
+              </div>
               <div className="quick small">
                 {[1, 2, 3].map((n) => <button key={n} type="button" onClick={() => void addMoreOfLast(n)} aria-label={`Aggiungi altre ${n} copie`}>+{n}</button>)}
                 <button type="button" onClick={async () => { const r = await run(() => repo.undoLast()); if (r.ok) { setLast(null); lastKeyRef.current = null; setSessionCount((c) => Math.max(0, c - 1)); addLog(`Annullata: ${r.value.summary}`, 'info'); } }}>Annulla</button>

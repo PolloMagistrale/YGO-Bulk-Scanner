@@ -30,8 +30,10 @@ export interface Region {
 }
 
 export const NAME_REGION: Region = { x0: 0.02, y0: 0.02, x1: 0.86, y1: 0.15 };
-export const CODE_REGION: Region = { x0: 0.04, y0: 0.55, x1: 1, y1: 0.78 };
-export const LOWER_REGION: Region = { x0: 0, y0: 0.5, x1: 1, y1: 1 };
+/** Il codice sta subito sotto l'illustrazione; la descrizione della carta (che non serve) comincia più in basso e va esclusa. */
+export const CODE_REGION: Region = { x0: 0.04, y0: 0.57, x1: 1, y1: 0.72 };
+/** Ripiego, più larga, solo se la fascia del codice non ha dato nulla. */
+export const LOWER_REGION: Region = { x0: 0, y0: 0.5, x1: 1, y1: 0.8 };
 
 const MAX_SHOT_HEIGHT = 1400;
 const MAX_CROP_SIDE = 2400;

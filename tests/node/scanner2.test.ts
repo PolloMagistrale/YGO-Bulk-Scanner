@@ -186,3 +186,22 @@ test('impostazioni scanner: valori sporchi, archivio rotto, precisione', () => {
   assert.equal(attemptsFor('fast').max, 1);
   assert.equal(attemptsFor('balanced').needAgreement, false);
 });
+
+test('pila: una copia fatta scivolare (immagine quasi uguale) conta come nuova carta', () => {
+  const t = new ScanTracker({ mode: 'stack', stableFrames: 4, emptyFrames: 6, captureOnSlide: true });
+  run(t, Array.from({ length: 5 }, (_, i) => table(i)));
+  const first = run(t, [textured(11), textured(12), ...Array.from({ length: 12 }, () => textured(1))]);
+  assert.equal(first.filter((o) => o.capture).length, 1);
+  const idle = run(t, Array.from({ length: 40 }, () => textured(1)));
+  assert.ok(idle.every((o) => !o.capture), 'ferma: nessuna rilettura');
+  const slide = run(t, [textured(7), textured(8), textured(9), ...Array.from({ length: 12 }, () => textured(1))]);
+  assert.equal(slide.filter((o) => o.capture).length, 1, 'scivolamento + stessa immagine = una nuova acquisizione');
+});
+
+test('pila: piccola deriva di luce o fuoco non genera letture', () => {
+  const t = new ScanTracker({ mode: 'stack', stableFrames: 4, emptyFrames: 6, captureOnSlide: true });
+  run(t, Array.from({ length: 5 }, (_, i) => table(i)));
+  run(t, [textured(11), textured(12), ...Array.from({ length: 12 }, () => textured(1))]);
+  const drift = run(t, Array.from({ length: 80 }, (_, i) => textured(1, Math.round(i / 6))));
+  assert.ok(drift.every((o) => !o.capture));
+});

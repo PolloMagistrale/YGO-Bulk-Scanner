@@ -246,14 +246,14 @@ try {
   await page.getByRole('button', { name: 'Avvia fotocamera' }).click();
   await page.locator('.last-card', { hasText: 'Test Knight of the Long Name Inc.' }).waitFor({ timeout: 30000 });
   check('carta letta e aggiunta da sola (codice + nome concordi)', true, await page.locator('.last-card').innerText());
-  await page.locator('.decision', { hasText: 'ancora' }).waitFor({ timeout: 40000 });
+  await page.locator('.decision', { hasText: 'altra copia' }).waitFor({ timeout: 40000 });
   await snap('cam-dup.png');
   check('la stessa carta rimessa chiede quante copie (+1 +2 +3)', (await page.locator('.decision button').allInnerTexts()).join(' ').includes('+3'));
   await page.locator('.decision button', { hasText: '+2' }).click();
-  await page.locator('.last-card', { hasText: '×3 aggiunte' }).waitFor({ timeout: 8000 });
+  await page.locator('.last-card', { hasText: '×3' }).waitFor({ timeout: 8000 });
   check('+2 aggiunge due copie (1 + 2 = 3)', true);
   await page.locator('.last-card button', { hasText: '+3' }).click();
-  await page.locator('.last-card', { hasText: '×6 aggiunte' }).waitFor({ timeout: 8000 });
+  await page.locator('.last-card', { hasText: '×6' }).waitFor({ timeout: 8000 });
   check('anche dalla barra dell\'ultima carta si aggiungono copie', true);
   await page.evaluate(() => { window.__fakeOcr = { code: 'TST-EN001', name: 'Test Dragon' }; });
   await page.locator('.decision', { hasText: 'quale rarità' }).waitFor({ timeout: 40000 });
