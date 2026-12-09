@@ -59,9 +59,46 @@ export function checkCameraSupport(env: { isSecureContext: boolean; mediaDevices
   return null;
 }
 
+/** Torcia (flash) della fotocamera: su telefoni Chrome/Samsung Internet è disponibile, altrove di solito no. */
+export interface TorchControl {
+  supported: boolean;
+  /** Prova ad accendere/spegnere; restituisce lo stato reale dopo il tentativo. */
+  set(on: boolean): Promise<boolean>;
+  readonly on: boolean;
+}
+
 export interface CameraSession {
   stream: MediaStream;
+  torch: TorchControl;
   stop(): void;
+}
+
+type ExtendedCaps = MediaTrackCapabilities & { torch?: boolean; focusMode?: string[] };
+
+function makeTorch(track: MediaStreamTrack | undefined): TorchControl {
+  let state = false;
+  let supported = false;
+  try {
+    supported = (track?.getCapabilities?.() as ExtendedCaps | undefined)?.torch === true;
+  } catch {
+    supported = false;
+  }
+  return {
+    supported,
+    get on() {
+      return state;
+    },
+    async set(on: boolean) {
+      if (!supported || !track) return false;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] });
+        state = on;
+      } catch {
+        // il dispositivo ha rifiutato: lo stato resta quello di prima
+      }
+      return state;
+    },
+  };
 }
 
 /**
@@ -93,8 +130,19 @@ export async function startCamera(video: HTMLVideoElement): Promise<CameraSessio
     stream.getTracks().forEach((t) => t.stop());
     throw classifyCameraError(error);
   }
+  const track = stream.getVideoTracks()[0];
+  // Messa a fuoco continua, se la fotocamera la offre: le carte si leggono solo se nitide.
+  try {
+    const caps = track?.getCapabilities?.() as ExtendedCaps | undefined;
+    if (track && caps?.focusMode?.includes('continuous')) {
+      await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet] });
+    }
+  } catch {
+    // facoltativo
+  }
   return {
     stream,
+    torch: makeTorch(track),
     stop() {
       stream.getTracks().forEach((t) => t.stop());
       video.srcObject = null;

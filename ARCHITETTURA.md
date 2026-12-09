@@ -33,7 +33,7 @@ scripts/       test UI end-to-end, copia asset OCR
 
 | Cosa | Come | Esito |
 |---|---|---|
-| Logica (codici set, identificazione, tracker, estrazione, export, backup, catalogo) | 51 test Node + `tsc` strict sui file `.ts` | passati |
+| Logica (codici set, identificazione, tracker, estrazione, export, backup, catalogo) | 62 test Node + `tsc` strict sui file `.ts` | passati |
 | Archivio e Undo | 19 test su IndexedDB reale in Chrome | passati |
 | Interfaccia e flusso completo | 31 controlli end-to-end in Chrome con fotocamera finta (compresi cambio e persistenza del tema) | passati |
 
@@ -49,7 +49,9 @@ Temi tramite variabili CSS (`html[data-theme]`), scelta salvata in `localStorage
 2. **`vite dev` / `vite build`** e **`tsc` sui file `.tsx`**: Vite e i tipi React non erano installabili. L'interfaccia è stata compilata e provata con esbuild; la build Vite è il primo punto da controllare (`npm install && npm run build`). `build` non esegue `tsc`, per non bloccarsi su errori di tipo non visti; usa `npm run typecheck` a parte.
 3. **Download online del catalogo**: dalla sandbox YGOPRODeck non era raggiungibile, quindi non so se il sito consente la richiesta dal browser (CORS). Il ripiego «Importa da file» è garantito e testato.
 4. **Versioni dei pacchetti OCR** (`tesseract.js ^5.1.1`, `@tesseract.js-data/eng ^1.0.0`) e struttura dei loro file: indicate a memoria, non verificate.
-5. **Soglie dello scanner** (stabilità, presenza): tarate solo su fotogrammi sintetici; potrebbero richiedere ritocchi con luce e sfondo reali (costanti in `src/scan/stability.ts`).
+5. **Lettura per fasce (`src/scan/reader.ts`)**: il codice set si legge in una fascia sotto l'illustrazione e il nome in una fascia in alto, con preparazione dell'immagine (contrasto, soglia di Otsu, polarità automatica) e più tentativi. Le posizioni delle fasce sono **stimate dal layout delle carte, mai provate su carte vere** (nessun OCR reale eseguibile qui). L'opzione «Mostra cosa legge lo scanner» le disegna e mostra il testo letto, per tararle.
+6. **Torcia, messa a fuoco continua, blocco dello schermo acceso**: dipendono dal telefono e dal browser; provati solo con la fotocamera finta di Chrome (che non ha la torcia).
+7. **Soglie dello scanner** (stabilità, presenza): tarate solo su fotogrammi sintetici; potrebbero richiedere ritocchi con luce e sfondo reali (costanti in `src/scan/stability.ts`).
 6. **Pubblicazione**: il workflow GitHub non è mai stato eseguito. Non ho creato né toccato alcun progetto Android.
 7. **Convenzioni dei token di lingua** nei codici (`EN`, `IT`, `FR`, `DE`, `SP`, `PT`, `JP`, e le versioni a una lettera): sono convenzioni note dei codici stampati, non documentate dal catalogo. Un token non riconosciuto non produce una lingua: viene chiesta all'utente.
 
@@ -69,3 +71,15 @@ Temi tramite variabili CSS (`html[data-theme]`), scelta salvata in `localStorage
 2. Provare l'OCR con carte reali (con e senza bustina) e ritoccare le soglie.
 3. Download catalogo online: confermare il CORS; se bloccato, valutare un file di catalogo ospitato insieme all'app.
 4. Prezzi da fonti autorizzate; lettura dei nomi giapponesi (`jpn`) se necessaria.
+
+
+## Scanner a schermo intero (modalità pila)
+
+- A fotocamera accesa lo scanner occupa tutto lo schermo e la pagina non scorre; opzioni in un menu a tendina in basso.
+- **Modalità pila**: la carta letta può restare; si rilegge solo quando l'immagine cambia davvero (un'altra carta sopra, o la stessa tolta e rimessa). Il confronto ignora i cambi di luce, quindi accendere la torcia non provoca letture doppie.
+- **Copie ripetute**: se la lettura è la stessa stampa dell'ultima aggiunta NON viene aggiunta; compare «+1 +2 +3 +4 / No». Nulla è salvato finché non rispondi. Le risposte non date alla chiusura dello scanner non si perdono in silenzio: le rarità finiscono in «Da verificare», le copie ripetute vengono segnalate.
+- **Rarità incerta**: scelta con un tocco sullo scanner; mai preimpostata.
+- **Torcia**: pulsante in alto; se la lettura non trova il codice la accende da sola (impostazione disattivabile) e riprova una volta; la accende anche con poca luce.
+- **Precisione**: Veloce / Normale / Massima (due letture concordi). Preferenze salvate solo su questo dispositivo.
+- «Rileggi»: rilegge la carta; se riesce dopo un fallimento, la richiesta di verifica lasciata dal tentativo fallito viene archiviata.
+- Se l'OCR non si carica l'app lo dichiara e le carte vanno in «Da verificare» con la foto.

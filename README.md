@@ -64,3 +64,13 @@ Vedi `ARCHITETTURA.md` per l'architettura, le decisioni e l'elenco **onesto dei 
 
 - **Menu (sinistra)**: sezioni, tema e impostazioni rapide (condizione predefinita, modalità inventario, dove vanno le scansioni). Fisso da 900 px di larghezza in su; su telefono si apre dall'icona in alto a sinistra.
 - **Plancia (destra)**: copie e carte diverse, distribuzione per rarità, ultime 5 carte, azioni veloci (Annulla ultima operazione, vai a *Da verificare*, scarica backup). Fissa da 1280 px in su; su telefono si apre dall'icona in alto a destra. Esc o un tocco fuori chiudono il cassetto.
+
+
+## Usare lo scanner
+
+1. *Altro → Catalogo*: scarica il catalogo (o importalo da file).
+2. *Scansiona → Avvia fotocamera*: si apre a schermo intero. Appoggia una carta nella guida e tienila ferma.
+3. Per la carta successiva mettila **sopra** la precedente, senza toglierla.
+4. Se vedi la stessa carta più volte, scegli **+1 +2 +3 +4**.
+5. Se non legge: tocca la **torcia** (o lascia attiva quella automatica), avvicina la carta, evita i riflessi e tocca **Rileggi**.
+6. Menu **Opzioni** in basso: precisione, torcia automatica, posizione di destinazione, inserimento manuale e **«Mostra cosa legge lo scanner»**, utile per capire gli errori (mostra le fasce lette e il testo riconosciuto).

@@ -14,13 +14,39 @@ export function meanAbsDiff(a: GrayFrame, b: GrayFrame): number {
   return n === 0 ? 0 : sum / n;
 }
 
+/** Differenza media tra due fotogrammi dopo aver tolto a ciascuno la propria luminosità media: insensibile ai cambi di luce (torcia, esposizione). */
+export function meanAbsDiffNormalized(a: GrayFrame, b: GrayFrame): number {
+  if (a.width !== b.width || a.height !== b.height) throw new Error('Fotogrammi di dimensioni diverse.');
+  const n = a.data.length;
+  if (n === 0) return 0;
+  let sa = 0;
+  let sb = 0;
+  for (let i = 0; i < n; i++) {
+    sa += a.data[i] as number;
+    sb += b.data[i] as number;
+  }
+  const shift = (sa - sb) / n;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += Math.abs((a.data[i] as number) - (b.data[i] as number) - shift);
+  return sum / n;
+}
+
 export type TrackerState =
   /** Nessuna carta davanti alla fotocamera. */
   | 'empty'
   /** Qualcosa è entrato nell'inquadratura ma si muove ancora. */
   | 'settling'
-  /** Acquisita: si aspetta che la carta venga tolta prima di scansionare la successiva. */
-  | 'await_removal';
+  /** Modalità «singola»: acquisita, si aspetta che la carta venga tolta prima della successiva. */
+  | 'await_removal'
+  /** Modalità «pila»: acquisita e ancora lì; una carta messa sopra viene riconosciuta come nuova. */
+  | 'held';
+
+/**
+ * 'single' = una carta alla volta, bisogna toglierla.
+ * 'stack'  = la carta già letta può restare sul tavolo: si scatta di nuovo solo quando
+ *            l'immagine cambia davvero (un'altra carta messa sopra o al suo posto).
+ */
+export type TrackerMode = 'single' | 'stack';
 
 export interface TrackerConfig {
   /** Differenza dallo sfondo oltre la quale si considera presente una carta. */
@@ -31,6 +57,11 @@ export interface TrackerConfig {
   stableFrames: number;
   /** Fotogrammi di inquadratura vuota consecutivi necessari per considerare la carta rimossa. */
   emptyFrames: number;
+  mode: TrackerMode;
+  /** Modalità pila: differenza dall'ultima carta letta oltre la quale l'immagine è «cambiata». */
+  changeThreshold: number;
+  /** Modalità pila: sotto questa differenza, dopo un movimento, l'immagine è di nuovo la stessa carta. */
+  sameThreshold: number;
 }
 
 export const DEFAULT_TRACKER_CONFIG: TrackerConfig = {
@@ -38,6 +69,9 @@ export const DEFAULT_TRACKER_CONFIG: TrackerConfig = {
   motionThreshold: 3,
   stableFrames: 6,
   emptyFrames: 8,
+  mode: 'single',
+  changeThreshold: 9,
+  sameThreshold: 6,
 };
 
 export interface TrackerOutput {
@@ -63,6 +97,9 @@ export class ScanTracker {
   private state: TrackerState = 'empty';
   private stable = 0;
   private empties = 0;
+  /** Modalità pila: il fotogramma dell'ultima carta acquisita. */
+  private reference: GrayFrame | null = null;
+  private rebase = false;
 
   constructor(config: Partial<TrackerConfig> = {}) {
     this.cfg = { ...DEFAULT_TRACKER_CONFIG, ...config };
@@ -79,6 +116,16 @@ export class ScanTracker {
     this.state = 'empty';
     this.stable = 0;
     this.empties = 0;
+    this.reference = null;
+    this.rebase = false;
+  }
+
+  /**
+   * Da chiamare quando cambia la luce (torcia accesa/spenta): al prossimo fotogramma lo
+   * sfondo o la carta di riferimento vengono ripresi con la nuova luce, senza scattare.
+   */
+  rebaseline(): void {
+    this.rebase = true;
   }
 
   private diffFromBackground(frame: GrayFrame): number {
@@ -102,6 +149,24 @@ export class ScanTracker {
       this.empties = 0;
       return { state: 'empty', capture: false, diffFromBackground: 0, motion: 0, progress: 0 };
     }
+    if (this.rebase) {
+      // Cambio di luce: lo sfondo si sposta della stessa quantità, la carta di riferimento si riprende.
+      this.rebase = false;
+      const prevFrame = this.previous as GrayFrame;
+      const mean = (f: GrayFrame): number => {
+        let t = 0;
+        for (let i = 0; i < f.data.length; i++) t += f.data[i] as number;
+        return f.data.length === 0 ? 0 : t / f.data.length;
+      };
+      if (prevFrame.data.length === frame.data.length) {
+        const shift = mean(frame) - mean(prevFrame);
+        const bg = this.background as Float32Array;
+        for (let i = 0; i < bg.length; i++) bg[i] = Math.min(255, Math.max(0, (bg[i] as number) + shift));
+      }
+      if (this.state === 'held') this.reference = frame;
+      this.previous = frame;
+      return { state: this.state, capture: false, diffFromBackground: 0, motion: 0, progress: this.state === 'held' ? 1 : 0 };
+    }
     const prev = this.previous as GrayFrame;
     const motion = prev.width === frame.width && prev.height === frame.height ? meanAbsDiff(prev, frame) : 0;
     this.previous = frame;
@@ -122,15 +187,44 @@ export class ScanTracker {
         if (!present) {
           this.state = 'empty';
           this.stable = 0;
+          this.reference = null;
         } else if (motion < this.cfg.motionThreshold) {
           this.stable++;
           if (this.stable >= this.cfg.stableFrames) {
-            this.state = 'await_removal';
-            this.empties = 0;
-            capture = true;
+            if (this.cfg.mode === 'stack') {
+              const same = this.reference !== null && meanAbsDiffNormalized(this.reference, frame) < this.cfg.sameThreshold;
+              this.state = 'held';
+              this.empties = 0;
+              if (!same) {
+                this.reference = frame;
+                capture = true;
+              }
+            } else {
+              this.state = 'await_removal';
+              this.empties = 0;
+              capture = true;
+            }
           }
         } else {
           this.stable = 0;
+        }
+        break;
+      case 'held':
+        if (!present) {
+          this.empties++;
+          if (this.empties >= this.cfg.emptyFrames) {
+            this.state = 'empty';
+            this.stable = 0;
+            this.reference = null;
+            this.blendBackground(frame, 0.5);
+          }
+        } else {
+          this.empties = 0;
+          const ref = this.reference;
+          if (ref && ref.width === frame.width && ref.height === frame.height && meanAbsDiffNormalized(ref, frame) > this.cfg.changeThreshold) {
+            this.state = 'settling';
+            this.stable = 0;
+          }
         }
         break;
       case 'await_removal':
@@ -150,7 +244,7 @@ export class ScanTracker {
     const progress =
       this.state === 'settling'
         ? Math.min(1, this.stable / this.cfg.stableFrames)
-        : this.state === 'await_removal'
+        : this.state === 'await_removal' || this.state === 'held'
           ? 1
           : 0;
     return { state: this.state, capture, diffFromBackground: fromBg, motion, progress };

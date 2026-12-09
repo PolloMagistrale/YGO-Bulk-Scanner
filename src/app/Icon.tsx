@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 
-export type IconName = 'scan' | 'stack' | 'verify' | 'box' | 'sliders' | 'palette' | 'check' | 'camera-off' | 'menu' | 'panel' | 'close' | 'undo' | 'download';
+export type IconName = 'scan' | 'stack' | 'verify' | 'box' | 'sliders' | 'palette' | 'check' | 'camera-off' | 'menu' | 'panel' | 'close' | 'undo' | 'download' | 'bolt' | 'refresh' | 'chevron-up' | 'chevron-down' | 'keyboard';
 
 const PATHS: Record<IconName, ReactElement> = {
   scan: (
@@ -55,6 +55,16 @@ const PATHS: Record<IconName, ReactElement> = {
   close: <path d="M6 6l12 12M18 6 6 18" />,
   undo: <path d="M9 7 4.5 11.5 9 16M5 11.5h8.5a5 5 0 0 1 0 10H11" />,
   download: <path d="M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14" />,
+  bolt: <path d="M13 3 5.5 13.5H11L10 21l7.5-10.5H12z" />,
+  refresh: <path d="M20 11a8 8 0 0 0-14.3-4.5L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.5L20 15.5M20 20v-4.5h-4.5" />,
+  'chevron-up': <path d="m6 15 6-6 6 6" />,
+  'chevron-down': <path d="m6 9 6 6 6-6" />,
+  keyboard: (
+    <>
+      <rect x="3" y="6" width="18" height="12" rx="2" />
+      <path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10" />
+    </>
+  ),
   'camera-off': (
     <>
       <path d="M3 3l18 18" />

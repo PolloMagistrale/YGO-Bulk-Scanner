@@ -27,6 +27,26 @@ const built = await esbuild.build({
     // I font si installano con npm sul PC dell'utente; qui servono solo gli stili, non i file dei font.
     b.onResolve({ filter: /^@fontsource\// }, (a) => ({ path: a.path, namespace: 'stub-font' }));
     b.onLoad({ filter: /.*/, namespace: 'stub-font' }, () => ({ contents: '', loader: 'css' }));
+    // OCR finto: tesseract.js vero non è installato qui. Con window.__noOcr risponde come se mancasse;
+    // altrimenti restituisce le parole impostate in window.__fakeOcr = { code, name }.
+    b.onResolve({ filter: /^tesseract\.js$/ }, (a) => ({ path: a.path, namespace: 'stub-ocr' }));
+    b.onLoad({ filter: /.*/, namespace: 'stub-ocr' }, () => ({ loader: 'js', contents: `
+      export const createWorker = async () => {
+        if (globalThis.__noOcr) throw new Error('OCR di prova non installato');
+        let params = {};
+        return {
+          setParameters: async (p) => { params = { ...params, ...p }; },
+          recognize: async () => {
+            const f = globalThis.__fakeOcr || { code: '', name: '' };
+            const isCode = params.tessedit_char_whitelist && params.tessedit_char_whitelist !== '';
+            const text = isCode ? f.code : params.tessedit_pageseg_mode === '6' ? f.name : (f.code + ' ' + f.name).trim();
+            const words = text ? text.split(' ').map((t, i) => ({ text: t, confidence: 96, bbox: { x0: i * 50, y0: 0, x1: i * 50 + 40, y1: 20 } })) : [];
+            return { data: { text, words } };
+          },
+          terminate: async () => {},
+        };
+      };
+      export default { createWorker };` }));
   } }],
   nodePaths: NODE_PATHS, loader: { '.css': 'css' }, define: { 'import.meta.env.BASE_URL': '"./"', 'process.env.NODE_ENV': '"development"' },
   logLevel: 'error',
@@ -83,6 +103,7 @@ const browser = await chromium.launch({
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${videoPath}`],
 });
 const context = await browser.newContext({ viewport: { width: 412, height: 915 }, acceptDownloads: true, permissions: ['camera'] });
+await context.addInitScript(() => { window.__noOcr = true; });
 const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -105,6 +126,7 @@ try {
 
   // ---- inserimento manuale: carta con rarità unica -> aggiunta automatica
   await tab('Scansiona');
+  await page.evaluate(() => document.querySelectorAll('details.manual').forEach((d) => { d.open = true; }));
   const code = page.getByLabel('Codice set (es. LOB-IT001)');
   await code.fill('tst-en002');
   await page.getByRole('button', { name: 'Cerca e aggiungi' }).click();
@@ -132,7 +154,7 @@ try {
 
   // ---- inventario non contiene la carta non identificata
   await tab('Collezione');
-  const inv = await page.locator('.items').innerText();
+  const inv = await page.locator(".items").innerText();
   check('inventario: 2 voci reali, nessuna carta inventata', inv.includes('Test Mage') && inv.includes('Test Dragon') && !inv.includes('ZZZ'));
   await page.getByLabel('Cerca', { exact: true }).fill('mage');
   check('ricerca filtra', (await page.locator('.items li').count()) === 1);
@@ -186,27 +208,69 @@ try {
   await tab('Collezione');
   check('dati intatti dopo il backup rifiutato', (await page.locator('.items li').count()) === 2);
 
-  // ---- fotocamera finta: acquisizione automatica -> Da verificare con miniatura (OCR assente)
+  const camShots = [];
+  const snap = async (name) => { const f = join(dir, name); await page.screenshot({ path: f }); camShots.push(f); };
+  // ---- fotocamera finta, A: OCR assente -> la carta va in "Da verificare" con la miniatura
   await tab('Scansiona');
   await page.getByRole('button', { name: 'Avvia fotocamera' }).click();
-  await page.locator('.camera-box:not([hidden])').waitFor({ timeout: 8000 });
-  check('fotocamera avviata', true);
+  await page.locator('.scanner:not([hidden])').waitFor({ timeout: 8000 });
+  check('fotocamera avviata a schermo intero', true);
+  check('a schermo intero la pagina non scorre', await page.evaluate(() => document.documentElement.classList.contains('scanning') && getComputedStyle(document.body).overflow === 'hidden'));
+  check('lo scanner copre tutto lo schermo', await page.locator('.scanner').evaluate((el) => { const r = el.getBoundingClientRect(); return r.width >= innerWidth - 1 && r.height >= innerHeight - 1; }));
   await page.locator('.banner', { hasText: 'OCR non disponibile' }).waitFor({ timeout: 8000 });
   check('OCR assente dichiarato apertamente (nessuna finta lettura)', true);
   const before = Number(await page.locator('nav.dock .badge').innerText());
-  // Solo una lettura da fotocamera senza OCR produce «Codice set non letto» (il log manuale precedente dice ZZZ-EN999).
-  await page.locator('.log li', { hasText: 'Codice set non letto' }).first().waitFor({ timeout: 30000 });
-  check('acquisizione automatica: carta ferma → Da verificare', true, await page.locator('.log li', { hasText: 'Codice set non letto' }).first().innerText());
-  check('il contatore Da verificare è aumentato', Number(await page.locator('nav.dock .badge').innerText()) > before);
+  await page.locator('.hud-count', { hasText: '1 da verificare' }).waitFor({ timeout: 30000 });
+  check('acquisizione automatica: carta ferma → Da verificare', true, await page.locator('.hud-count').innerText());
   const status = await page.locator('.camera-status').innerText();
-  check('dopo la lettura attende la rimozione', /Rimuovi|Appoggia|Tieni|Lettura/.test(status), status);
+  check('dopo la lettura la carta può restare (modalità pila)', /Letta|Appoggia|Tieni|Lettura/.test(status), status);
+  check('torcia non disponibile sulla fotocamera finta: pulsante spento', await page.getByRole('button', { name: 'Torcia' }).isDisabled());
+  await page.getByRole('button', { name: 'Opzioni' }).click();
+  check('menu a tendina in basso si apre', await page.locator('.drawer[data-open="true"]').isVisible());
+  await snap('cam-drawer.png');
+  check('menu: spiega che la torcia non c\'è', (await page.locator('.drawer').innerText()).includes('torcia non è disponibile'));
+  await page.locator('.drawer .field', { hasText: 'Precisione' }).locator('select').selectOption('max');
+  check('precisione salvata sul dispositivo', await page.evaluate(() => JSON.parse(localStorage.getItem('ygo-scan-prefs') || '{}').mode === 'max'));
+  await page.locator('.drawer .field', { hasText: 'Precisione' }).locator('select').selectOption('balanced');
+  await page.getByRole('button', { name: 'Opzioni' }).click();
+  await page.getByRole('button', { name: 'Chiudi fotocamera' }).click();
+  check('chiudendo, la fotocamera si ferma', await page.evaluate(() => [...document.querySelectorAll('video')].every((v) => v.srcObject === null)));
+  check('chiudendo, la pagina torna a scorrere', await page.evaluate(() => !document.documentElement.classList.contains('scanning')));
+  check('il contatore Da verificare è aumentato', Number(await page.locator('nav.dock .badge').innerText()) > before);
   await tab('Verifica');
   check('la scansione ha la foto allegata', (await page.locator('.pending-list img').count()) >= 1);
+
+  // ---- fotocamera finta, B: OCR finto con codice e nome -> aggiunta, copie ripetute, rarità, illeggibile
+  await page.evaluate(() => { window.__noOcr = false; window.__fakeOcr = { code: 'VIS-EN002', name: 'Test Knight of the Long Name Inc.' }; });
   await tab('Scansiona');
-  check('lasciando la scheda la fotocamera si ferma', await (async () => {
-    await tab('Collezione');
-    return page.evaluate(() => [...document.querySelectorAll('video')].every((v) => v.srcObject === null));
-  })());
+  await page.getByRole('button', { name: 'Avvia fotocamera' }).click();
+  await page.locator('.last-card', { hasText: 'Test Knight of the Long Name Inc.' }).waitFor({ timeout: 30000 });
+  check('carta letta e aggiunta da sola (codice + nome concordi)', true, await page.locator('.last-card').innerText());
+  await page.locator('.decision', { hasText: 'ancora' }).waitFor({ timeout: 40000 });
+  await snap('cam-dup.png');
+  check('la stessa carta rimessa chiede quante copie (+1 +2 +3)', (await page.locator('.decision button').allInnerTexts()).join(' ').includes('+3'));
+  await page.locator('.decision button', { hasText: '+2' }).click();
+  await page.locator('.last-card', { hasText: '×3 aggiunte' }).waitFor({ timeout: 8000 });
+  check('+2 aggiunge due copie (1 + 2 = 3)', true);
+  await page.locator('.last-card button', { hasText: '+3' }).click();
+  await page.locator('.last-card', { hasText: '×6 aggiunte' }).waitFor({ timeout: 8000 });
+  check('anche dalla barra dell\'ultima carta si aggiungono copie', true);
+  await page.evaluate(() => { window.__fakeOcr = { code: 'TST-EN001', name: 'Test Dragon' }; });
+  await page.locator('.decision', { hasText: 'quale rarità' }).waitFor({ timeout: 40000 });
+  await snap('cam-rarita.png');
+  check('rarità incerta: scelta con un tocco, nulla preimpostato', (await page.locator('.decision button').allInnerTexts()).join('|').includes('Ultra Rare'));
+  await page.locator('.decision button', { hasText: 'Ultra Rare' }).click();
+  await page.locator('.last-card', { hasText: 'Test Dragon' }).waitFor({ timeout: 8000 });
+  check('rarità scelta e carta aggiunta', true);
+  await page.evaluate(() => { window.__fakeOcr = { code: '', name: '' }; });
+  await page.locator('.hud-count', { hasText: 'da verificare' }).waitFor({ timeout: 40000 });
+  check('lettura impossibile: nessuna carta inventata, finisce in Da verificare', true, await page.locator('.hud-count').innerText());
+  await page.getByRole('button', { name: 'Chiudi fotocamera' }).click();
+  await tab('Collezione');
+  await page.waitForTimeout(300);
+  const invAfter = await page.locator(".items").innerText();
+  check("inventario: Test Knight ×6 e Test Dragon Ultra Rare", invAfter.includes("Test Knight of the Long Name Inc.") && /×6/.test(invAfter) && invAfter.includes("Ultra Rare") && invAfter.includes("Test Dragon"), invAfter.replace(/\s+/g, ' ').slice(0, 160));
+  await page.evaluate(() => { window.__noOcr = true; });
 
   // ---- temi: cambio, persistenza, modalità automatica
   const themeOf = () => page.evaluate(() => document.documentElement.dataset.theme);
@@ -229,6 +293,7 @@ try {
 
   // ---- dati vari per gli screenshot (carte con rarità diverse)
   await tab('Scansiona');
+  await page.evaluate(() => document.querySelectorAll('details.manual').forEach((d) => { d.open = true; }));
   for (const c of ['VIS-EN001', 'VIS-EN002', 'VIS-EN003', 'VIS-EN004']) {
     await page.getByLabel('Codice set (es. LOB-IT001)').fill(c);
     await page.getByRole('button', { name: 'Cerca e aggiungi' }).click();
@@ -289,7 +354,7 @@ try {
   check('1024px: menu fisso, plancia a cassetto', (await vis('.side-left')) && !(await vis('.side-right')) && (await vis('.bar-panel')));
   await wide.close();
 
-  console.log('SCREENSHOT:' + shots.join(','));
+  console.log('SCREENSHOT:' + [...camShots, ...shots].join(','));
   check('nessun errore JavaScript in console', errors.length === 0, errors.slice(0, 3).join(' | '));
   await page.screenshot({ path: join(dir, 'final.png') });
 } catch (error) {

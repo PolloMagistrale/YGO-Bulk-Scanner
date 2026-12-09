@@ -98,3 +98,64 @@ export function extractFromWords(words: readonly OcrWord[], regionHeight: number
     rawText,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Lettura per regioni: il codice set e il nome si leggono da due ritagli distinti.
+// ---------------------------------------------------------------------------
+
+const DASHLESS = /^([A-Z0-9]{2,5}?)(EN|FR|DE|IT|PT|SP|ES|JP|JA|KR|AE|SC|TC)([A-Z]?\d{3})$/;
+
+/**
+ * L'OCR spesso perde il trattino («LOBEN001»). Qui si prova a rimetterlo, ma SOLO nella forma
+ * con token di lingua e numero di tre cifre: è un'ipotesi, che il catalogo dovrà confermare.
+ */
+export function insertMissingDash(normalized: string): string | null {
+  if (normalized.includes('-')) return null;
+  const m = DASHLESS.exec(normalized);
+  return m ? `${m[1]}-${m[2]}${m[3]}` : null;
+}
+
+export interface CodeRead {
+  text: string;
+  /** 0..1 */
+  confidence: number;
+}
+
+/** Il miglior codice set tra le parole di una fascia dedicata al codice (nessun filtro sulla posizione). */
+export function extractSetCode(words: readonly OcrWord[]): CodeRead | null {
+  const usable = words.filter((w) => w.text.trim() !== '');
+  const ordered = [...usable].sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
+  let best: { text: string; confidence: number; score: number } | null = null;
+  const consider = (raw: string, confidence: number, boost: number): void => {
+    const normalized = normalizeSetCodeText(raw);
+    const direct = parseSetCode(normalized);
+    const repairedText = direct ? null : insertMissingDash(normalized);
+    const parsed = direct ?? (repairedText ? parseSetCode(repairedText) : null);
+    if (!parsed) return;
+    // Un codice senza trattino ricostruito vale un po' meno di uno letto per intero.
+    const c = repairedText ? Math.min(confidence, 0.8) : confidence;
+    const score = c + boost + (parsed.languageToken !== '' ? 0.1 : 0);
+    if (!best || score > best.score) best = { text: parsed.printed, confidence: c, score };
+  };
+  for (const [i, w] of ordered.entries()) {
+    consider(w.text, w.confidence / 100, 0);
+    const next = ordered[i + 1];
+    if (next && Math.abs((next.bbox.y0 + next.bbox.y1) / 2 - (w.bbox.y0 + w.bbox.y1) / 2) < Math.max(1, w.bbox.y1 - w.bbox.y0)) {
+      consider(`${w.text}-${next.text}`, (w.confidence + next.confidence) / 200, 0);
+      consider(`${w.text}${next.text}`, (w.confidence + next.confidence) / 200, 0);
+    }
+  }
+  const picked = best as { text: string; confidence: number } | null;
+  return picked ? { text: picked.text, confidence: picked.confidence } : null;
+}
+
+/** Il testo della fascia del titolo, ripulito e senza parole poco sicure. */
+export function extractNameText(words: readonly OcrWord[], minConfidence = 35): string {
+  const lines = groupLines(words.filter((w) => w.text.trim() !== '' && w.confidence >= minConfidence));
+  return lines
+    .map((l) => l.text)
+    .join(' ')
+    .replace(/[^\p{L}\p{N}\p{M}'’!?.,:&\- ]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

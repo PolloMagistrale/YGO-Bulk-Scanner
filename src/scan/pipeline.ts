@@ -1,8 +1,8 @@
 import type { Condition } from '../domain/conditions';
-import { identify, type CatalogLookup } from '../domain/identify';
+import { identify, type CatalogLookup, type Identification } from '../domain/identify';
 import type { Edition, InventoryItem, PendingVerification } from '../domain/model';
 import { buildItemInput, canAutoSave, initialChoices, type Identified } from '../domain/toItem';
-import type { Repo } from '../storage/repo';
+import type { NewItemInput, Repo } from '../storage/repo';
 
 export interface Reading {
   setCodeText: string;
@@ -16,7 +16,12 @@ export interface Reading {
 }
 
 export type Outcome =
-  | { kind: 'added'; items: InventoryItem[]; label: string }
+  | { kind: 'added'; items: InventoryItem[]; label: string; input: NewItemInput; key: string }
+  /**
+   * Stessa stampa dell'ultima aggiunta: NON è stata aggiunta. Chi chiama chiede all'utente
+   * quante copie (+1, +2, +3…) e poi salva con `repo.addItem({ ...input, quantity })`.
+   */
+  | { kind: 'duplicate'; input: NewItemInput; label: string; key: string }
   /** Identificata, ma lingua o rarità vanno scelte dall'utente: nulla è stato salvato. */
   | { kind: 'confirm'; identified: Identified; edition: Edition | null }
   /** Non identificata con certezza: salvata in "Da verificare". */
@@ -27,6 +32,20 @@ export interface PipelineDeps {
   catalog: CatalogLookup;
   defaultCondition: Condition;
   locationId: string | null;
+  /** Chiave (vedi `printKeyOf`) dell'ultima carta aggiunta in questa sessione, per riconoscere le copie ripetute. */
+  lastKey?: string | null;
+}
+
+/** Identifica una stessa stampa nella stessa lingua e rarità. */
+export function printKeyOf(input: Pick<NewItemInput, 'setCode' | 'rarity' | 'language'>): string {
+  return `${input.setCode}|${input.rarity}|${input.language}`;
+}
+
+export function identifyReading(reading: Reading, catalog: CatalogLookup): Promise<Identification> {
+  return identify(
+    { setCodeText: reading.setCodeText, setCodeConfidence: reading.setCodeConfidence, nameText: reading.nameText, source: reading.source },
+    catalog,
+  );
 }
 
 /**
@@ -34,12 +53,7 @@ export interface PipelineDeps {
  * Garanzia: una lettura non produce MAI una voce di inventario se l'identificazione non è
  * certa e completa; in quel caso finisce in 'confirm' (serve una scelta) o in 'pending'.
  */
-export async function handleReading(reading: Reading, deps: PipelineDeps): Promise<Outcome> {
-  const result = await identify(
-    { setCodeText: reading.setCodeText, setCodeConfidence: reading.setCodeConfidence, nameText: reading.nameText, source: reading.source },
-    deps.catalog,
-  );
-
+export async function commitReading(reading: Reading, result: Identification, deps: PipelineDeps): Promise<Outcome> {
   if (result.status === 'needs_review') {
     const pending = await deps.repo.addPending({
       reason: result.reason,
@@ -59,6 +73,13 @@ export async function handleReading(reading: Reading, deps: PipelineDeps): Promi
 
   const built = buildItemInput(result, initialChoices(result, { condition: deps.defaultCondition, locationId: deps.locationId, edition: reading.edition }));
   if (!built.ok) return { kind: 'confirm', identified: result, edition: reading.edition };
+  const key = printKeyOf(built.input);
+  const label = `${built.input.cardName} (${built.input.setCode})`;
+  if (deps.lastKey && deps.lastKey === key) return { kind: 'duplicate', input: built.input, label, key };
   const items = await deps.repo.addItem(built.input);
-  return { kind: 'added', items, label: `${built.input.cardName} (${built.input.setCode})` };
+  return { kind: 'added', items, label, input: built.input, key };
+}
+
+export async function handleReading(reading: Reading, deps: PipelineDeps): Promise<Outcome> {
+  return commitReading(reading, await identifyReading(reading, deps.catalog), deps);
 }

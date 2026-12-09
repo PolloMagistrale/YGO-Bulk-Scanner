@@ -14,10 +14,23 @@ export interface OcrResult {
   text: string;
 }
 
+/**
+ * 'code' = fascia del codice set (solo lettere maiuscole, cifre e trattino);
+ * 'name' = fascia del titolo (testo normale, a blocco);
+ * 'full' = tutta l'immagine, testo sparso.
+ */
+export type OcrMode = 'code' | 'name' | 'full';
+
 export interface OcrEngine {
-  recognize(image: HTMLCanvasElement): Promise<OcrResult>;
+  recognize(image: HTMLCanvasElement, mode?: OcrMode): Promise<OcrResult>;
   terminate(): Promise<void>;
 }
+
+const MODE_PARAMS: Record<OcrMode, Record<string, string>> = {
+  code: { tessedit_pageseg_mode: '11', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' },
+  name: { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' },
+  full: { tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' },
+};
 
 interface RawWord {
   text?: unknown;
@@ -42,28 +55,37 @@ export function collectWords(data: unknown): OcrWord[] {
 }
 
 export async function createOcrEngine(assetBase: string): Promise<OcrEngine> {
-  let tesseract: { createWorker: (...args: unknown[]) => Promise<unknown> };
+  let mod: { createWorker?: unknown; default?: { createWorker?: unknown } };
   try {
-    // Import dinamico: l'app parte anche se l'OCR non è disponibile.
-    const moduleName = 'tesseract.js';
-    tesseract = (await import(/* @vite-ignore */ moduleName)) as typeof tesseract;
-  } catch {
-    throw new Error('Il modulo OCR (tesseract.js) non è disponibile in questa installazione.');
+    // Import statico per Vite: il pacchetto finisce in un file separato caricato solo qui,
+    // così l'app parte anche se l'OCR non si carica.
+    mod = (await import('tesseract.js')) as unknown as typeof mod;
+  } catch (error) {
+    throw new Error(`Il modulo OCR (tesseract.js) non si è caricato: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const base = assetBase.endsWith('/') ? assetBase : `${assetBase}/`;
-  const worker = (await tesseract.createWorker('eng', 1, {
+  const createWorker = (mod.createWorker ?? mod.default?.createWorker) as ((...args: unknown[]) => Promise<unknown>) | undefined;
+  if (typeof createWorker !== 'function') throw new Error('Il modulo OCR non espone createWorker.');
+  // Percorsi ASSOLUTI: un worker creato da blob non risolve quelli relativi.
+  const rel = assetBase.endsWith('/') ? assetBase : `${assetBase}/`;
+  const base = new URL(rel, document.baseURI).href;
+  const worker = (await createWorker('eng', 1, {
     workerPath: `${base}worker.min.js`,
     corePath: base,
     langPath: base,
+    workerBlobURL: false,
   })) as {
     setParameters(p: Record<string, string>): Promise<unknown>;
     recognize(img: unknown, opts?: unknown, out?: unknown): Promise<{ data: unknown & { text?: string } }>;
     terminate(): Promise<unknown>;
   };
-  // PSM 11 = testo sparso: la carta ha testi sparsi (titolo, codice, effetto), non un blocco unico.
-  await worker.setParameters({ tessedit_pageseg_mode: '11', preserve_interword_spaces: '1' });
+  // I parametri si cambiano solo quando cambia la modalità (cambiarli ogni volta costa tempo).
+  let current: OcrMode | null = null;
   return {
-    async recognize(image) {
+    async recognize(image, mode = 'full') {
+      if (current !== mode) {
+        await worker.setParameters(MODE_PARAMS[mode]);
+        current = mode;
+      }
       const { data } = await worker.recognize(image, {}, { blocks: true, text: true });
       return { words: collectWords(data), text: typeof data.text === 'string' ? data.text : '' };
     },
