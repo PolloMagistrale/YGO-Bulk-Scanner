@@ -1,0 +1,71 @@
+# Architettura e limiti
+
+## Scelte
+
+- **React 19 + TypeScript + Vite**, solo client. Nessun backend, nessun account.
+- **IndexedDB nativo** (nessuna libreria): le operazioni di scrittura sono una transazione + una voce di cronologia, quindi o riescono per intero o non scrivono nulla.
+- **OCR locale con tesseract.js**; worker, core WebAssembly e dati sono serviti dall'app (`public/ocr`), nessuna CDN a runtime.
+- **Catalogo YGOPRODeck** scaricato una volta e conservato in locale (l'API lo chiede espressamente: limite 20 richieste/secondo, blocco di 1 ora se superato; il download usa 5 richieste in sequenza). In alternativa si importa un file `cardinfo.php` salvato a mano.
+- Dipendenze runtime: `react`, `react-dom`, `tesseract.js`, `@tesseract.js-data/eng`. Nient'altro.
+
+## Struttura
+
+```
+src/domain/    logica pura, senza browser: codici set, lingue, condizioni, identificazione
+src/catalog/   parsing di cardinfo.php, archivio catalogo, download
+src/storage/   IndexedDB, repository con cronologia e Undo
+src/scan/      stabilizzazione, estrazione da OCR, fotocamera, OCR, pipeline
+src/export/    CSV, testo Cardmarket, statistiche, backup e sua validazione
+src/app/       interfaccia React
+tests/node/    test della logica     tests/browser/  test IndexedDB in Chrome
+scripts/       test UI end-to-end, copia asset OCR
+```
+
+## Regole di sicurezza dei dati
+
+- **Non si inventa**: una lettura entra in inventario solo se il codice esiste nel catalogo, punta a una sola carta, non è contraddetto dal nome e la lingua/rarità sono univoche. Altrimenti: scelta esplicita dell'utente o «Da verificare» (con motivo, foto e candidati).
+- Un codice «riparato» dall'OCR (es. `ENOO1` → `EN001`) richiede la conferma del nome; senza, va in «Da verificare».
+- **Undo sicuro**: annulla solo l'operazione più recente e solo se ogni record toccato è ancora com'era; altrimenti rifiuta senza scrivere.
+- **Backup**: validato prima di ripristinare (forma, versione, riferimenti, duplicati); prima di sostituire i dati viene scaricata una copia dello stato attuale.
+- Le voci d'inventario copiano i dati della carta: aggiornare il catalogo non altera l'inventario.
+
+## Verificato in questa sessione
+
+| Cosa | Come | Esito |
+|---|---|---|
+| Logica (codici set, identificazione, tracker, estrazione, export, backup, catalogo) | 51 test Node + `tsc` strict sui file `.ts` | passati |
+| Archivio e Undo | 19 test su IndexedDB reale in Chrome | passati |
+| Interfaccia e flusso completo | 31 controlli end-to-end in Chrome con fotocamera finta (compresi cambio e persistenza del tema) | passati |
+
+I test usano un catalogo **fittizio**; la forma dei dati è quella osservata sulla risposta reale di YGOPRODeck per una carta.
+
+## Grafica
+
+Temi tramite variabili CSS (`html[data-theme]`), scelta salvata in `localStorage` e applicata prima del primo disegno. Caratteri: Orbitron (marchio e numeri) e Rubik (testi e nomi), installati dai pacchetti npm `@fontsource/*` e quindi serviti dal sito stesso, senza Google. **Non verificato qui**: npm era bloccato nel mio ambiente, i font non sono mai stati visti caricati. Layout: telefono con dock e due cassetti, da 900 px menu fisso a sinistra, da 1280 px anche plancia fissa a destra (controllato in Chrome a 412, 1024 e 1440 px). Aspetto controllato con screenshot in Chrome a 412×915 px; **non** provato sul Galaxy S26 Ultra reale. Le mini-carte sono segnaposto colorati (tonalità stabile per carta) con un riflesso per famiglia di rarità: le immagini ufficiali non vengono usate né scaricate.
+
+## NON verificato (da controllare sul tuo PC e sul telefono)
+
+1. **OCR reale**: tesseract.js non era installabile qui (rete per i pacchetti disattivata), quindi `src/scan/ocr.ts` e `scripts/copy-ocr-assets.mjs` sono scritti sull'API documentata ma **mai eseguiti**. Precisione su carte vere, riflessi delle bustine trasparenti, carte foil e tempi sul Galaxy S26 Ultra sono sconosciuti. Se manca, l'app lo dichiara e manda tutto in «Da verificare».
+2. **`vite dev` / `vite build`** e **`tsc` sui file `.tsx`**: Vite e i tipi React non erano installabili. L'interfaccia è stata compilata e provata con esbuild; la build Vite è il primo punto da controllare (`npm install && npm run build`). `build` non esegue `tsc`, per non bloccarsi su errori di tipo non visti; usa `npm run typecheck` a parte.
+3. **Download online del catalogo**: dalla sandbox YGOPRODeck non era raggiungibile, quindi non so se il sito consente la richiesta dal browser (CORS). Il ripiego «Importa da file» è garantito e testato.
+4. **Versioni dei pacchetti OCR** (`tesseract.js ^5.1.1`, `@tesseract.js-data/eng ^1.0.0`) e struttura dei loro file: indicate a memoria, non verificate.
+5. **Soglie dello scanner** (stabilità, presenza): tarate solo su fotogrammi sintetici; potrebbero richiedere ritocchi con luce e sfondo reali (costanti in `src/scan/stability.ts`).
+6. **Pubblicazione**: il workflow GitHub non è mai stato eseguito. Non ho creato né toccato alcun progetto Android.
+7. **Convenzioni dei token di lingua** nei codici (`EN`, `IT`, `FR`, `DE`, `SP`, `PT`, `JP`, e le versioni a una lettera): sono convenzioni note dei codici stampati, non documentate dal catalogo. Un token non riconosciuto non produce una lingua: viene chiesta all'utente.
+
+## Limiti di prodotto (strutturali, non bug)
+
+- **Illustrazione**: il catalogo non collega le illustrazioni alla singola stampa. Si segnala quando una carta ne ha più d'una, ma non si può registrare quale sia.
+- **Lingue dei nomi**: il parametro `language` di YGOPRODeck documenta solo FR, DE, IT, PT (oltre all'inglese). **Spagnolo e giapponese**: il codice set si legge e la lingua si deduce dal token, ma il nome non può essere usato per verificare. L'OCR usa solo dati inglesi (`eng`): nomi giapponesi non sono letti.
+- **Rarità**: viene dal catalogo (opzioni di quel codice), non dalla vista della carta. È sempre modificabile.
+- **Edizione**: dedotta solo se la dicitura inglese è letta («1st Edition», «Limited Edition», «Unlimited»); altrimenti «Non indicata».
+- **Cardmarket**: la pagina di aiuto ufficiale documenta solo l'import di liste nelle **Wants** (`3x Nome (Espansione)`, senza lingua né condizione). Un formato di caricamento dello stock da file non è stato trovato nella documentazione consultata, quindi non è stato inventato: l'export «Testo per Cardmarket» è per le Wants. Il CSV è un formato generico, non Cardmarket.
+- **Prezzi**: non implementati (fuori dall'MVP).
+- **Dati solo locali**: nessuna sincronizzazione tra telefono e PC; si trasferiscono con backup e ripristino. Il browser può cancellare i dati del sito in caso di poco spazio o se l'utente li elimina: fare backup.
+
+## Prossimi passi
+
+1. `npm install && npm run build` sul tuo PC e correggere eventuali errori di build.
+2. Provare l'OCR con carte reali (con e senza bustina) e ritoccare le soglie.
+3. Download catalogo online: confermare il CORS; se bloccato, valutare un file di catalogo ospitato insieme all'app.
+4. Prezzi da fonti autorizzate; lettura dei nomi giapponesi (`jpn`) se necessaria.

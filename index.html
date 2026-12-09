@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1020" />
+        <script>
+      // Applica il tema salvato prima del primo disegno (nessun lampo di colori sbagliati).
+      (function () {
+        var pref = 'auto';
+        try { var v = localStorage.getItem('ygo-theme'); if (v) pref = v; } catch (e) {}
+        var ok = ['auto', 'notte', 'sabbia', 'tenebre', 'neon', 'rubino'];
+        if (ok.indexOf(pref) < 0) pref = 'auto';
+        var light = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+        var id = pref === 'auto' ? (light ? 'sabbia' : 'notte') : pref;
+        document.documentElement.setAttribute('data-theme', id);
+        document.documentElement.setAttribute('data-pref', pref);
+      })();
+    </script>
+    <title>YGO Bulk Scanner Web</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

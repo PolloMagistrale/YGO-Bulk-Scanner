@@ -1,0 +1,100 @@
+import type { Edition } from '../domain/model';
+import { normalizeSetCodeText, parseSetCode } from '../domain/setCode';
+import { normalizeText } from '../domain/text';
+
+export interface OcrWord {
+  text: string;
+  /** 0..100, come restituita da Tesseract. */
+  confidence: number;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+}
+
+export interface Extraction {
+  setCodeText: string;
+  /** 0..1 */
+  setCodeConfidence: number;
+  nameText: string;
+  edition: Edition | null;
+  /** Testo grezzo ritrovato, utile per il debug e per "Da verificare". */
+  rawText: string;
+}
+
+interface Line {
+  words: OcrWord[];
+  yCenter: number;
+  text: string;
+}
+
+function groupLines(words: readonly OcrWord[]): Line[] {
+  const sorted = words.filter((w) => w.text.trim() !== '').sort((a, b) => (a.bbox.y0 + a.bbox.y1) / 2 - (b.bbox.y0 + b.bbox.y1) / 2);
+  const lines: Line[] = [];
+  for (const word of sorted) {
+    const yc = (word.bbox.y0 + word.bbox.y1) / 2;
+    const h = Math.max(1, word.bbox.y1 - word.bbox.y0);
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(last.yCenter - yc) < h * 0.6) {
+      last.words.push(word);
+      last.yCenter = (last.yCenter * (last.words.length - 1) + yc) / last.words.length;
+    } else {
+      lines.push({ words: [word], yCenter: yc, text: '' });
+    }
+  }
+  for (const line of lines) {
+    line.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    line.text = line.words.map((w) => w.text).join(' ');
+  }
+  return lines;
+}
+
+/** Edizione dal testo stampato (solo diciture inglesi/riconoscibili; altrimenti null: non si indovina). */
+export function detectEdition(text: string): Edition | null {
+  const t = normalizeText(text);
+  if (/\b1st edition\b|\bfirst edition\b|\b1 st edition\b/.test(t)) return 'first';
+  if (/\blimited edition\b/.test(t)) return 'limited';
+  if (/\bunlimited\b/.test(t)) return 'unlimited';
+  return null;
+}
+
+/**
+ * Dal risultato dell'OCR di UNA carta ritaglia i tre elementi utili:
+ *  - codice set: la parola (o coppia di parole) che ha forma di codice, nella metà bassa;
+ *  - nome: il testo della fascia alta, dove sta il titolo;
+ *  - edizione: se la dicitura è presente.
+ * `regionHeight` è l'altezza dell'immagine passata all'OCR.
+ */
+export function extractFromWords(words: readonly OcrWord[], regionHeight: number): Extraction {
+  const usable = words.filter((w) => w.text.trim() !== '');
+  const rawText = groupLines(usable).map((l) => l.text).join('\n');
+
+  // ---- codice set
+  let best: { text: string; confidence: number; score: number } | null = null;
+  const consider = (text: string, confidence: number, yCenter: number): void => {
+    const parsed = parseSetCode(normalizeSetCodeText(text));
+    if (!parsed) return;
+    const lowerHalf = yCenter >= regionHeight * 0.5 ? 1 : 0;
+    const score = confidence + lowerHalf * 0.5 + (parsed.languageToken !== '' ? 0.1 : 0);
+    if (!best || score > best.score) best = { text: parsed.printed, confidence, score };
+  };
+  const ordered = [...usable].sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
+  for (const [i, w] of ordered.entries()) {
+    const y = (w.bbox.y0 + w.bbox.y1) / 2;
+    consider(w.text, w.confidence / 100, y);
+    const next = ordered[i + 1];
+    if (next && Math.abs((next.bbox.y0 + next.bbox.y1) / 2 - y) < (w.bbox.y1 - w.bbox.y0)) {
+      consider(`${w.text}-${next.text}`, ((w.confidence + next.confidence) / 2) / 100, y);
+    }
+  }
+
+  // ---- nome: righe nel 22% superiore, con parole sufficientemente sicure
+  const nameLines = groupLines(usable.filter((w) => w.confidence >= 40)).filter((l) => l.yCenter <= regionHeight * 0.22);
+  const nameText = nameLines.map((l) => l.text).join(' ').replace(/[^\p{L}\p{N}\p{M}'’!?.,:&\- ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+
+  const picked = best as { text: string; confidence: number } | null;
+  return {
+    setCodeText: picked?.text ?? '',
+    setCodeConfidence: picked?.confidence ?? 0,
+    nameText,
+    edition: detectEdition(rawText),
+    rawText,
+  };
+}
