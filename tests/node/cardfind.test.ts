@@ -62,3 +62,35 @@ test('cardfind: carta molto piccola o troppo grande per l\'inquadratura', () => 
   const q = findCard(scene(240, 135, 120, 68, 130, 0));
   assert.ok(q === null || q.h > 0.4, 'quasi a tutto schermo: o non trovata o grande');
 });
+
+test('cardfind: regge un fondo di legno con riflesso e ombra e una carta con illustrazione scura (caso reale)', () => {
+  const W = 240;
+  const H = 320;
+  const data = new Uint8ClampedArray(W * H * 4);
+  const ch = 190;
+  const cw = ch * CARD_RATIO;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4;
+      const inside = Math.abs(x - 120) <= cw / 2 && Math.abs(y - 150) <= ch / 2;
+      let c: [number, number, number];
+      if (inside) {
+        const u = (x - (120 - cw / 2)) / cw;
+        const v = (y - (150 - ch / 2)) / ch;
+        const art = u > 0.12 && u < 0.88 && v > 0.2 && v < 0.65;
+        c = art ? [30, 40, 70] : [190, 60, 150];
+      } else {
+        // stessa tinta, luminosità molto diversa: riflesso in alto, ombra in basso
+        const light = y < 70 ? 1.45 : y > 270 ? 0.35 : 1;
+        c = [Math.min(255, 150 * light), Math.min(255, 106 * light), Math.min(255, 75 * light)];
+      }
+      data[o] = c[0];
+      data[o + 1] = c[1];
+      data[o + 2] = c[2];
+      data[o + 3] = 255;
+    }
+  }
+  const q = findCard({ data, width: W, height: H });
+  assert.ok(q, 'carta non trovata');
+  assert.ok(Math.abs(q.cx - 0.5) < 0.03 && Math.abs(q.h - ch / W) < 0.05, `cx ${q.cx} h ${q.h}`);
+});

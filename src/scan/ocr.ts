@@ -27,7 +27,7 @@ export interface OcrEngine {
 }
 
 const MODE_PARAMS: Record<OcrMode, Record<string, string>> = {
-  code: { tessedit_pageseg_mode: '11', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' },
+  code: { tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' },
   name: { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' },
   full: { tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' },
 };

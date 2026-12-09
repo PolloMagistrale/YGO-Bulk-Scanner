@@ -153,6 +153,12 @@ export function extractSetCodes(words: readonly OcrWord[]): CodeRead[] {
   };
   for (const [i, w] of ordered.entries()) {
     consider(w.text, w.confidence / 100);
+    // Un segno dell'illustrazione o del bordo attaccato davanti («SLEDE-EN076»): si provano anche le versioni senza le prime lettere.
+    const lead = normalizeSetCodeText(w.text);
+    if (lead.length >= 8) {
+      consider(lead.slice(1), (w.confidence / 100) * 0.9);
+      if (lead.length >= 9) consider(lead.slice(2), (w.confidence / 100) * 0.85);
+    }
     const next = ordered[i + 1];
     if (next && Math.abs((next.bbox.y0 + next.bbox.y1) / 2 - (w.bbox.y0 + w.bbox.y1) / 2) < Math.max(1, w.bbox.y1 - w.bbox.y0)) {
       consider(`${w.text}-${next.text}`, (w.confidence + next.confidence) / 200);

@@ -104,3 +104,6 @@ Risultato dell'ultima prova (88 foto finte, lettura da foto con tutte le rotazio
 ## Test automatici
 
 81 test Node (`npm test`), 19 test IndexedDB in Chrome (`npm run test:browser`), 70 controlli dell'interfaccia in Chrome con fotocamera finta, OCR finto, CSV, testo, PDF (pdf.js vero) e foto (`npm run test:ui`).
+
+### Correzione dopo la prima foto vera (9 dicembre)
+Le carte finte usavano un layout sbagliato (il codice troppo in basso): per questo la prova «59/88» era ottimistica. Su una foto reale la riga del codice è alta ~2% e sta tra il 68,5% e il 71% dell'altezza della carta; ora si leggono tre fasce strette sfalsate, con lettura a riga singola. Il rilevatore prova anche una separazione per tinta (regge riflessi e ombre sul legno) e riempie i buchi della sagoma. Le prove di una stessa foto si completano (codice da una, nome da un'altra). Ultima prova (layout corretto + 1 foto reale): 58 identificate su 89, 0 sbagliate; la foto reale è identificata. Peggiorano le carte piccole nell'inquadratura (3/8).

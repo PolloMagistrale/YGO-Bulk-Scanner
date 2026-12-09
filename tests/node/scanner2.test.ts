@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Repo } from '../../src/storage/repo';
 import { binarize, meanLuma, otsuThreshold, scaleFor, stretchContrast, toGray } from '../../src/scan/imageprep';
-import { extractNameText, extractSetCode, insertMissingDash, type OcrWord } from '../../src/scan/extract';
+import { extractNameText, extractSetCode, extractSetCodes, insertMissingDash, type OcrWord } from '../../src/scan/extract';
 import { commitReading, identifyReading, printKeyOf } from '../../src/scan/pipeline';
 import { DEFAULT_SCAN_PREFS, SCAN_PREFS_KEY, attemptsFor, loadScanPrefs, normalizePrefs, saveScanPrefs } from '../../src/scan/prefs';
 import { ScanTracker, meanAbsDiffNormalized, type GrayFrame } from '../../src/scan/stability';
@@ -204,4 +204,10 @@ test('pila: piccola deriva di luce o fuoco non genera letture', () => {
   run(t, [textured(11), textured(12), ...Array.from({ length: 12 }, () => textured(1))]);
   const drift = run(t, Array.from({ length: 80 }, (_, i) => textured(1, Math.round(i / 6))));
   assert.ok(drift.every((o) => !o.capture));
+});
+
+test('extract: un segno attaccato davanti («SLEDE-ENO76») non nasconde il codice vero', () => {
+  const word = (text: string) => ({ text, confidence: 80, bbox: { x0: 0, y0: 0, x1: 100, y1: 20 } });
+  const codes = extractSetCodes([word('-SLEDE-ENO76')]).map((c) => c.text);
+  assert.ok(codes.some((c) => c === 'LEDE-ENO76' || c === 'LEDE-EN076'), codes.join(','));
 });

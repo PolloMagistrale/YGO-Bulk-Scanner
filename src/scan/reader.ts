@@ -45,7 +45,20 @@ export function guideRect(vw: number, vh: number): GuideRect {
 
 export const NAME_REGION: Region = { x0: 0.04, y0: 0.03, x1: 0.82, y1: 0.125 };
 /** Il codice sta subito sotto l'illustrazione (≈71-74% dell'altezza), a destra; a sinistra c'è «1st Edition». Sopra c'è l'illustrazione, sotto la riga del tipo e la descrizione (che non serve). */
-export const CODE_REGION: Region = { x0: 0.04, y0: 0.675, x1: 1, y1: 0.775 };
+/**
+ * Riga del codice (es. «LEDE-EN076»): sulla carta vera sta subito sotto l'illustrazione, a destra, tra il 68% e il 71% dell'altezza
+ * (misurato su una foto reale: è una riga alta il 2%, tra il bordo dell'illustrazione e la cornice della descrizione).
+ * Una fascia più larga include quei bordi e la descrizione, e la lettura diventa rumore. Per tollerare piccoli errori di
+ * posizione si provano tre fasce strette leggermente sfalsate in altezza.
+ */
+export const CODE_BANDS: readonly Region[] = [
+  { x0: 0.6, y0: 0.689, x1: 0.97, y1: 0.713 },
+  { x0: 0.6, y0: 0.683, x1: 0.97, y1: 0.707 },
+  { x0: 0.6, y0: 0.695, x1: 0.97, y1: 0.719 },
+];
+export const CODE_REGION: Region = CODE_BANDS[0] as Region;
+/** Fascia più ampia, solo se quella stretta non basta (carta un po' storta o con il codice spostato). */
+export const CODE_REGION_WIDE: Region = { x0: 0, y0: 0.655, x1: 1, y1: 0.745 };
 /** Ripiego, più larga, solo se la fascia del codice non ha dato nulla. */
 export const LOWER_REGION: Region = { x0: 0, y0: 0.5, x1: 1, y1: 0.8 };
 
@@ -54,9 +67,9 @@ const MAX_CROP_SIDE = 2400;
 
 /** Ordine dei tentativi di preparazione del codice, per ogni tentativo successivo sulla stessa carta. */
 const CODE_ORDER: ReadonlyArray<readonly PrepKind[]> = [
-  ['adapt', 'adapt_flip', 'bin'],
-  ['adapt_flip', 'gray', 'bin_flip'],
   ['gray', 'adapt', 'bin'],
+  ['gray', 'adapt_flip', 'bin_flip'],
+  ['adapt', 'gray', 'bin'],
 ];
 
 export interface ReadOptions {
@@ -243,16 +256,29 @@ export async function readCard(video: ShotSource, g: GuideRect, engine: OcrEngin
   let nameCrop: string | undefined;
 
   // ---- 1. codice set
-  const codeScale = scaleFor(shot.height, 0.023, 32, 1, 4);
-  for (const kind of CODE_ORDER[opts.attempt % CODE_ORDER.length] as readonly PrepKind[]) {
-    const crop = cropPrepared(shot, CODE_REGION, codeScale, kind);
-    if (opts.keepCrops && !codeCrop) codeCrop = crop.toDataURL('image/png');
+  const codeScale = scaleFor(shot.height, 0.016, 44, 1, 5);
+  const kindsOrder = CODE_ORDER[opts.attempt % CODE_ORDER.length] as readonly PrepKind[];
+  for (let bi = 0; bi < CODE_BANDS.length && !(code && code.confidence >= 0.8); bi++) {
+    const band = CODE_BANDS[(bi + opts.attempt) % CODE_BANDS.length] as Region;
+    // sulla prima fascia tutte le preparazioni, sulle sfalsate solo la più affidabile
+    for (const kind of bi === 0 ? kindsOrder : (['gray'] as readonly PrepKind[])) {
+      const crop = cropPrepared(shot, band, codeScale, kind);
+      if (opts.keepCrops && !codeCrop) codeCrop = crop.toDataURL('image/png');
+      const res = await engine.recognize(crop, 'code');
+      passes.push(`codice:${kind}@${band.y0}`);
+      codeRaw += `${res.text}\n`;
+      addCodes(res.words);
+      code = bestCode(seen);
+      if (code && code.confidence >= 0.8) break;
+    }
+  }
+  if (!code) {
+    const crop = cropPrepared(shot, CODE_REGION_WIDE, codeScale, 'gray');
     const res = await engine.recognize(crop, 'code');
-    passes.push(`codice:${kind}`);
+    passes.push('codice:fascia-ampia');
     codeRaw += `${res.text}\n`;
     addCodes(res.words);
     code = bestCode(seen);
-    if (code && code.confidence >= 0.8) break;
   }
   if (!code) {
     // Ripiego: tutta la metà bassa, testo sparso.
@@ -268,7 +294,7 @@ export async function readCard(video: ShotSource, g: GuideRect, engine: OcrEngin
   let nameText = '';
   const sure = code !== null && code.confidence >= 0.93;
   if (!(opts.skipNameWhenSure && sure)) {
-    const nameKind: PrepKind = (['adapt', 'gray', 'adapt_flip'] as const)[opts.attempt % 3] as PrepKind;
+    const nameKind: PrepKind = (['gray', 'adapt', 'adapt_flip'] as const)[opts.attempt % 3] as PrepKind;
     const crop = cropPrepared(shot, NAME_REGION, scaleFor(shot.height, 0.055, 36, 0.5, 2), nameKind);
     if (opts.keepCrops) nameCrop = crop.toDataURL('image/png');
     const res = await engine.recognize(crop, 'name');

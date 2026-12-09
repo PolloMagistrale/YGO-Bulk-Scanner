@@ -57,7 +57,19 @@ function otsu(hist: number[], total: number): number {
   return t;
 }
 
+/**
+ * Prova due modi di separare la carta dallo sfondo e tiene il migliore:
+ * - «colore»: distanza di colore dallo sfondo (va bene su fondi uniformi, anche bianchi);
+ * - «tinta»: distanza di tinta a luminosità normalizzata (regge riflessi e ombre su fondi come il legno).
+ */
 export function findCard(img: RgbaLike): CardQuad | null {
+  const a = findWith(img, 'tinta');
+  const b = findWith(img, 'colore');
+  if (a && b) return a.score >= b.score ? a : b;
+  return a ?? b;
+}
+
+function findWith(img: RgbaLike, mode: 'colore' | 'tinta'): CardQuad | null {
   const { width: W, height: H, data } = img;
   if (W < 16 || H < 16) return null;
   // sfondo: mediana dei pixel di una cornice sottile lungo i bordi
@@ -76,16 +88,42 @@ export function findCard(img: RgbaLike): CardQuad | null {
       if (x < band || x >= W - band || y < band || y >= H - band) take(x, y);
     }
   }
-  const bgR = median(rs);
-  const bgG = median(gs);
-  const bgB = median(bs);
+  // in modalità «tinta» ogni pixel diventa (r, g) / somma: la luminosità sparisce, restano i colori
+  const feat = (o: number): [number, number, number] => {
+    const r = data[o] as number;
+    const g = data[o + 1] as number;
+    const b = data[o + 2] as number;
+    if (mode === 'colore') return [r, g, b];
+    const sum = r + g + b + 30;
+    return [(r / sum) * 255, (g / sum) * 255, 0];
+  };
+  const fr: number[] = [];
+  const fg2: number[] = [];
+  const fb: number[] = [];
+  for (let k = 0; k < rs.length; k++) {
+    // le tre liste del bordo sono già in rs/gs/bs: ricalcolo la caratteristica sullo stesso pixel
+    const sum = (rs[k] as number) + (gs[k] as number) + (bs[k] as number) + 30;
+    if (mode === 'colore') {
+      fr.push(rs[k] as number);
+      fg2.push(gs[k] as number);
+      fb.push(bs[k] as number);
+    } else {
+      fr.push(((rs[k] as number) / sum) * 255);
+      fg2.push(((gs[k] as number) / sum) * 255);
+      fb.push(0);
+    }
+  }
+  const bgR = median(fr);
+  const bgG = median(fg2);
+  const bgB = median(fb);
+  const scale = mode === 'colore' ? 0.75 : 3;
 
   // distanza dallo sfondo
   const dist = new Uint8Array(W * H);
   const hist = new Array<number>(256).fill(0);
   for (let i = 0; i < W * H; i++) {
-    const o = i * 4;
-    const d = Math.min(255, Math.round(Math.hypot((data[o] as number) - bgR, (data[o + 1] as number) - bgG, (data[o + 2] as number) - bgB) * 0.75));
+    const f = feat(i * 4);
+    const d = Math.min(255, Math.round(Math.hypot(f[0] - bgR, f[1] - bgG, f[2] - bgB) * scale));
     dist[i] = d;
     hist[d] = (hist[d] as number) + 1;
   }
@@ -137,12 +175,40 @@ export function findCard(img: RgbaLike): CardQuad | null {
   }
   if (bestSize < W * H * 0.05) return null;
 
+  // riempie i buchi (illustrazioni scure, testo): è «carta» tutto ciò che non si raggiunge dal bordo dell'immagine senza toccare la macchia
+  const outside = new Uint8Array(W * H);
+  const seeds: number[] = [];
+  const seed = (p: number): void => {
+    if (labels[p] !== bestLabel && !outside[p]) {
+      outside[p] = 1;
+      seeds.push(p);
+    }
+  };
+  for (let x = 0; x < W; x++) {
+    seed(x);
+    seed((H - 1) * W + x);
+  }
+  for (let y = 0; y < H; y++) {
+    seed(y * W);
+    seed(y * W + W - 1);
+  }
+  while (seeds.length > 0) {
+    const p = seeds.pop() as number;
+    const x = p % W;
+    const y = (p - x) / W;
+    if (x > 0) seed(p - 1);
+    if (x < W - 1) seed(p + 1);
+    if (y > 0) seed(p - W);
+    if (y < H - 1) seed(p + W);
+  }
+  const inBlob = (i: number): boolean => !outside[i];
+
   // componenti principali della macchia
   let n = 0;
   let mx = 0;
   let my = 0;
   for (let i = 0; i < W * H; i++) {
-    if (labels[i] !== bestLabel) continue;
+    if (!inBlob(i)) continue;
     n++;
     mx += i % W;
     my += Math.floor(i / W);
@@ -153,7 +219,7 @@ export function findCard(img: RgbaLike): CardQuad | null {
   let syy = 0;
   let sxy = 0;
   for (let i = 0; i < W * H; i++) {
-    if (labels[i] !== bestLabel) continue;
+    if (!inBlob(i)) continue;
     const dx = (i % W) - mx;
     const dy = Math.floor(i / W) - my;
     sxx += dx * dx;
@@ -175,7 +241,7 @@ export function findCard(img: RgbaLike): CardQuad | null {
   const pu: number[] = [];
   const pv: number[] = [];
   for (let i = 0; i < W * H; i++) {
-    if (labels[i] !== bestLabel) continue;
+    if (!inBlob(i)) continue;
     const dx = (i % W) - mx;
     const dy = Math.floor(i / W) - my;
     pu.push(dx * ux + dy * uy);
